@@ -29,9 +29,13 @@ insertions and deletions each cost 1, in any mix.
   of a windowed path.
 - **Exact seeds are still exact strings,** so the searches, shared walks, stored ranges and
   the lookup table are unchanged.
-- **The same-count drops hold under best-per-locus.** If an exact seed forces an exact
-  super-seed at the locus, the alignment with the super-seed exact costs no more, and
-  another case finds it.
+- **The half and quarter same-count drops are off in edit mode.**
+  - A deletion charged to a region's first base lies outside the region. So the region
+    can match exactly at a locus whose alignment still has a change charged to it.
+  - Found on chr21: RH matched exactly, the read's deletion sat at the LH/RH boundary, and
+    the half rule dropped the only cases that charge it.
+  - The exact read stays a super-seed: no leading deletion is ever taken, and an exact
+    locus is its own best alignment. So the k|0 drop and the middle third's drop remain.
 - **`--known` is turned off,** because its table assumes ungapped positions.
 
 ## What the search does
@@ -47,10 +51,22 @@ insertions and deletions each cost 1, in any mix.
   The next round's `OP_RESUME` tries the node's other moves.
 - **Canonical rules,** which only remove alignments that are never better:
   - no insertion right next to a deletion (one substitution is cheaper);
-  - an insertion is shifted to the end of a run of equal read bases;
+  - just after inserting read base c, an equal next read base is not matched or
+    substituted, only inserted. The insertion moves to the end of the run.
+    - The first version forbade an insertion whenever the next base was equal.
+    - That killed two consecutive insertions at a run's end, and lost 4 chr21 Alu loci.
   - a deletion of a genome base equal to the next read base is taken after that base.
 
-  The shifts apply only inside the tag, and only within one window.
+  The rules apply only inside the tag, and only within one window.
+- **State table (`Edit_Seen_State`):**
+  - **What it does:** within one program step, a node whose state was already expanded
+    with no more changes is dropped. The state is the SA range, read level, gap, last kind
+    and forbidden base.
+  - **Why that is safe:** the same state means the same genome strings and the same rest
+    of the read.
+  - **What it removes:** equal-cost permutations, such as (insert x, substitute x+1)
+    against (substitute x, insert x+1), and their deferrals.
+  - **Scope:** not in windowed extensions, which count change positions.
 - **Located single rows (`Edit_Verify`):** a located single-row path is one genome locus. So
   instead of walking on, the whole read is checked there. This is your shifted-Hamming
   idea, made exact as Landau–Vishkin:
@@ -84,40 +100,64 @@ insertions and deletions each cost 1, in any mix.
 - **Verifier:** for every record, it recounts the changes in the CIGAR against the genome.
   It also checks by full DP that no alignment near that locus has fewer.
 
-| | missed | extra | verifier |
-|---|---:|---:|---|
-| `-n 1..4`, 150 bp, all classes | 0 | 0 | clean |
-| `-n 2, 4`, 100 bp, all classes | 0 | 0 | clean |
+| reads | `-n` | missed | extra | verifier |
+|---|---|---:|---:|---|
+| E. coli 150 bp, all classes | 1..7 | 0 | 0 | clean |
+| E. coli 100 bp, all classes | 2, 4, 7 | 0 | 0 | clean |
+| chr21 150 bp, all classes | 2, 4, 7 | 1 | 0 | clean |
+| E. coli 150 bp, batch 1 | 3, 7 | 0 | 0 | clean |
+
+- **The one chr21 miss is at a sequence of Ns.** Columba aligns the read's last 7 bases
+  against N at NM 6. BatMis, as in mismatch mode, drops locations that cover an N.
 
 The mismatch mode is unchanged: sorted SAM is identical to master over the usual matrix,
 and `make test` passes.
 
 ## Speed
 
-Search and output time in seconds, one core, E. coli 150 bp, 2,000 reads per class:
+Search and output time in seconds, one core, 2,000 reads per class:
 
-| -n | class | batmis1 `--edit` | batmis1 mismatches | Columba edit |
-|---|---|---:|---:|---:|
-| 2 | e0 | 0.041 | 0.015 | 0.061 |
-| 2 | i1d1 | 0.039 | 0.013 | 0.044 |
-| 2 | m4 | 0.013 | 0.012 | 0.033 |
-| 2 | random | 0.010 | 0.010 | 0.017 |
-| 4 | e0 | 0.124 | 0.021 | 0.072 |
-| 4 | i1d1 | 0.088 | 0.022 | 0.078 |
-| 4 | m4 | 0.070 | 0.020 | 0.060 |
-| 4 | random | 0.015 | 0.015 | 0.020 |
+| genome | -n | class | batmis1 `--edit` | batmis1 mismatches | Columba edit |
+|---|---|---|---:|---:|---:|
+| E. coli 150 bp | 2 | e0 | 0.041 | 0.015 | 0.061 |
+| | 2 | i1d1 | 0.039 | 0.013 | 0.044 |
+| | 2 | m4 | 0.013 | 0.012 | 0.033 |
+| | 2 | random | 0.010 | 0.010 | 0.017 |
+| | 4 | e0 | 0.075 | 0.012 | 0.041 |
+| | 4 | i1d1 | 0.054 | 0.013 | 0.039 |
+| | 4 | m4 | 0.043 | 0.012 | 0.031 |
+| | 4 | random | 0.009 | 0.008 | 0.012 |
+| | 7 | e0 | 0.59 | 0.021 | 0.065 |
+| | 7 | i1d1 | 0.33 | 0.024 | 0.060 |
+| | 7 | m4 | 0.15 | 0.024 | 0.056 |
+| | 7 | random | 0.015 | 0.015 | 0.016 |
 
-How we got here, at `-n 4` on exact reads:
-- **First version:** 30 s, almost all of it in a full DP per located path and per output
-  candidate.
+(The `-n 2` row predates the state table.)
+
+How we got here, on exact reads:
+- **First version:** 30 s at `-n 4`, almost all of it in a full DP per located path and per
+  output candidate.
 - **Banded DP plus the window list:** 3 s.
 - **Canonical rules plus skipping at output:** 0.16 s.
 - **Landau–Vishkin in the search:** 0.12 s.
+- **State table:** 0.075 s.
+- **At `-n 7`:** 1.38 s became 0.59 s, and nodes per read went from 8,800 to 1,300.
+
+What is left at `-n 7`:
+- **Wide nodes near the seeds' starts.** Indels keep a node's range: an insertion keeps
+  the same range, and a deletion splits it four ways. So shallow trees stay wide much
+  longer than with substitutions.
+- **Deferrals.** Every node at a stage's count is deferred, since an indel is always
+  possible.
 
 ## Not done yet
 
-- **`-n 5..7`:** not checked against Columba yet.
-- **Other settings:** chr21, `-m 1` and batch 1 not checked yet.
+- **`-m 1`:** not checked yet.
+- **Speed at `-n 5..7` on near-exact reads:** 3–9× Columba. Ideas:
+  - defer only nodes that can still take a change in their remaining tag;
+  - share the state table across a read's steps where tags and counts agree;
+  - an exact-locus rule: once the read's best locus is known with 0 changes, prune wide
+    nodes whose strings occur only there.
 - **Hit limit:** `-m` is applied after folding, but extensions still count their rows
   toward MaxHits while searching.
 - **batmis2:** not ported.

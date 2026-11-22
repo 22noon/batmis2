@@ -1519,6 +1519,18 @@ struct Mm_Lane {
     unsigned long Exact_Count[2];        // the read's exact occurrences by strand, from OP_COUNT_EXACT (0: none)
     unsigned long Same_Hit;              // the size at which Same_Count dropped the last search (0: none)
     std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows aligned (centre, slack) by strand
+    // --edit: the extension states (range, read level, gap, last kind, forbidden base) the
+    // current program step has expanded, with the fewest changes seen (Edit_Seen_State).
+    struct Edit_State {
+        unsigned long Start, End;
+        int Level;
+        unsigned Gen;
+        signed char Gap;
+        unsigned char Op, Fb, Changes;
+    };
+    std::vector<Edit_State> Edit_Memo;
+    unsigned Edit_Gen = 0;
+    int Edit_PC = -1;
     bool Same_By_Quarter;                // the target is a quarter's, smaller than the half's (statistics)
     bool Same_By_Exact;                  // the target is the exact read's: a seed in neither half (statistics)
     bool Known_Pending;                  // MM_LOCATE located Cur: Known_Add it at MM_LOCATED
@@ -1738,6 +1750,10 @@ inline unsigned long Range_Count(const SARange& T) {
 inline unsigned long Same_Target_Of(const Mm_Lane& L, const Mm_Step& P) {
     if (!Use_Same) return 0;
     if (!P.Half) return P.Seg == SEG_LH || P.Seg == SEG_RH ? 0 : L.Exact_Count[L.Strand];
+    // --edit: a deletion charged to a half's (or quarter's) first base lies outside it, so the
+    // half can match exactly at a locus whose alignment has a change charged to it. Only the
+    // exact read, which takes no leading deletion, stays a super-seed.
+    if (Use_Edit) return 0;
     const unsigned long* C = L.Same_Count[L.Strand];
     return P.Super && C[P.Super + 1] ? C[P.Super + 1] : C[P.Half - 1];
 }
@@ -1956,6 +1972,42 @@ inline bool Edit_Push(Mm_Lane& L, SARange& T, bool Window, bool Consumed) {
     return false;
 }
 
+// --edit: whether this program step's extensions have already expanded T's state (the same
+// SA range at the same read level, gap, last kind and forbidden base) with no more changes:
+// the same genome strings and the same rest of the read, so the same completions at no
+// greater cost. Records it otherwise. Not for windowed extensions, whose windows count
+// the changes' positions.
+inline bool Edit_Seen_State(Mm_Lane& L, const SARange& T) {
+    constexpr unsigned Size = 1u << 12, Probes = 8;
+    if (L.Edit_Memo.size() != Size) L.Edit_Memo.assign(Size, Mm_Lane::Edit_State{0, 0, 0, 0, 0, 0, 0, 0});
+    if (L.Edit_PC != L.PC) {
+        L.Edit_PC = L.PC;
+        if (++L.Edit_Gen == 0) {
+            for (auto& S : L.Edit_Memo) S.Gen = 0;
+            L.Edit_Gen = 1;
+        }
+    }
+    uint64_t h = T.Start * 0x9E3779B97F4A7C15ULL ^ (T.End + 0x632BE59BD9B4E019ULL) * 0xBF58476D1CE4E5B9ULL;
+    h ^= static_cast<uint64_t>(T.Level) << 32 ^ static_cast<uint64_t>(static_cast<unsigned char>(T.Gap)) << 16 ^
+         static_cast<uint64_t>(T.Last_Op) << 8 ^ T.Forbidden_Base;
+    h ^= h >> 29;
+    const unsigned char C = static_cast<unsigned char>(T.Mismatches);
+    for (unsigned k = 0; k < Probes; k++) {
+        Mm_Lane::Edit_State& S = L.Edit_Memo[(h + k) & (Size - 1)];
+        if (S.Gen != L.Edit_Gen) {
+            S = {T.Start, T.End, T.Level, L.Edit_Gen, T.Gap, T.Last_Op, T.Forbidden_Base, C};
+            return false;
+        }
+        if (S.Start == T.Start && S.End == T.End && S.Level == T.Level && S.Gap == T.Gap && S.Op == T.Last_Op &&
+            S.Fb == T.Forbidden_Base) {
+            if (S.Changes <= C) return true;
+            S.Changes = C;
+            return false;
+        }
+    }
+    return false;  // the table is full here: expand it
+}
+
 // --edit: one node of an extension (Window: a windowed one), in place of the Hamming
 // loop: a located (or sampled) single row is aligned at its locus (Edit_Verify); otherwise
 // the node branches into a match, substitutions, an insertion of the next read base and
@@ -1971,9 +2023,21 @@ inline bool Edit_Node(Mm_Lane& L, SARange Range, bool Window) {
         L.Sub = Range.Skip ? MM_LOCATED : MM_LOCATE;
         return false;
     }
+    if (!Window && Edit_Seen_State(L, Range)) return false;
     const int x = Mm_Read_Pos(L, Range.Level);
     const unsigned Expected = Mm_Base(L, Range.Level);
+    // Canonical insertions: just after inserting read base c, a next read base equal to c is
+    // not matched or substituted (inserting this one and matching the other instead costs the
+    // same), only inserted, within the tag (and one window).
+    const int Prev = L.Right ? x - 1 : x + 1;
+    const bool Ins_Run = Range.Last_Op == 1 && Range.Level > 1 && Mm_Base(L, Range.Level - 1) == Expected &&
+                         (!Window || Window_Of(L.W, Prev) == Window_Of(L.W, x));
     if (!Window && Range.Mismatches >= L.Count) {  // at the count: the exact step, the node deferred
+        if (Ins_Run) {
+            Range.Forbidden_Base = static_cast<unsigned char>(Expected);
+            L.Out->mismatches.push_back(Range);
+            return false;
+        }
         SARange Temp = Range;
         Get_SARange(Expected, Temp, L.Fmi);
         Range.Forbidden_Base = static_cast<unsigned char>(Expected);
@@ -1989,14 +2053,9 @@ inline bool Edit_Node(Mm_Lane& L, SARange Range, bool Window) {
     // a deletion is charged to x walking right (before x), to the base just matched walking left
     const int Del_Pos = L.Right ? x : x + 1;
     bool Del_Ok = Range.Last_Op != 1 && (L.Right ? x > 0 : Range.Level > 1) && Can(Range, Del_Pos);
-    bool Ins_Ok = Range.Last_Op != 2 && Can(Range, x);
-    // Canonical shifts, inside the tag (and a window): an insertion of x when the next read
-    // base (walk order) is the same is taken there instead (same cost), and a deletion of a
-    // genome base equal to x after matching x (never worse).
-    const int Next = L.Right ? x + 1 : x - 1;
-    const bool Shift = Range.Level < Len && (!Window || Window_Of(L.W, x) == Window_Of(L.W, Next));
-    const unsigned Next_Base = Range.Level < Len ? Mm_Base(L, Range.Level + 1) : 4;
-    if (Shift && Next_Base == Expected) Ins_Ok = false;
+    const bool Ins_Ok = Range.Last_Op != 2 && Can(Range, x);
+    // Canonical deletions, inside the tag (and one window): a deletion of a genome base equal
+    // to x is taken after matching x instead (never worse).
     const bool Del_Shift = Range.Level < Len && (!Window || Window_Of(L.W, Del_Pos) == Window_Of(L.W, L.Right ? x + 1 : x));
     Branch_Detect(Range, L.Fmi, L.Offset);
     struct { unsigned long Start, End; } Branches[4];
@@ -2008,7 +2067,8 @@ inline bool Edit_Node(Mm_Lane& L, SARange Range, bool Window) {
     }
     for (int b = 0; b < 4; b++) {
         if (!Has[b]) continue;
-        if (static_cast<unsigned>(b) != Range.Forbidden_Base && (static_cast<unsigned>(b) == Expected || Can(Range, x))) {
+        if (!Ins_Run && static_cast<unsigned>(b) != Range.Forbidden_Base &&
+            (static_cast<unsigned>(b) == Expected || Can(Range, x))) {
             SARange T = Range;
             T.Forbidden_Base = NO_BASE;
             T.Start = Branches[b].Start;
@@ -2798,6 +2858,7 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
             L.Exact_Count[0] = L.Exact_Count[1] = 0;
             L.Edit_Seen[0].clear();
             L.Edit_Seen[1].clear();
+            L.Edit_PC = -1;
             Mm_Run(L, MaxHits);
             if (!L.Done_Read) return true;
             Finish(L);
