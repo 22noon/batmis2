@@ -108,6 +108,12 @@ insertions and deletions each cost 1, in any mix.
     on chr21, whose repeat copies mostly fail the check and would share more of the walk.
     - A test that verified a range only when its rows were one locus at shifted offsets
       (starts within 2K) lost the gain: the ranges that pay are distinct loci.
+    - **A limit by the budget left trades one genome for the other** (`-n 7`, tried and
+      not kept). Checking row by row only while at most 5 changes are left took chr21
+      exact reads from 0.53 to 0.47 s and m4 from 0.28 to 0.22 s, but E. coli from 0.058
+      to 0.078 s. Allowing 2 or 4 rows above that budget, or other cut-offs (3–6), lands
+      in between; no setting gains on both. At high budgets, E. coli's small ranges are
+      distinct loci that the walk would branch on, chr21's are repeat copies that fail.
 - **The check (`Shift_Hamming`): your shifted-Hamming idea, used directly.**
   - Compare the rest of the read by Hamming (`First_Mismatch`, 32 bases a word) on the
     row's diagonal. At the first mismatch x, try:
@@ -241,7 +247,8 @@ How we got here, on E. coli exact reads:
 - **chr21 at `-n 7`:** 2.3–3.1× Columba. Ideas:
   - remembering failures per locus, which needs a whole-read check on a first failure;
   - a cheap lower bound (e.g. q-gram counts) before the search;
-  - choosing the row limit by the remaining budget.
+  - a row limit chosen per genome (by its repeat content), since a limit by the budget
+    left gains on chr21 only by losing as much on E. coli.
 - **Hit limit:** `-m` is applied after folding, but extensions still count their rows
   toward MaxHits while searching.
 - **batmis2:** not ported.
