@@ -211,6 +211,8 @@ bool Use_Same = true;
 bool Use_Edit = false;
 int Edit_Limit = 0;
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
+// --edit: Same_Count for seeds inside LH (EDIT_SAME=0 turns it off, for measuring).
+bool Use_Edit_Same = !std::getenv("EDIT_SAME") || std::atoi(std::getenv("EDIT_SAME")) != 0;
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
 // path records its genome position in Pos at the first sampled row (Mark_Sampled).
@@ -1736,11 +1738,16 @@ inline unsigned long Range_Count(const SARange& T) {
 inline unsigned long Same_Target_Of(const Mm_Lane& L, const Mm_Step& P) {
     if (!Use_Same) return 0;
     if (!P.Half) return P.Seg == SEG_LH || P.Seg == SEG_RH ? 0 : L.Exact_Count[L.Strand];
-    // --edit: a deletion charged to a half's (or quarter's) first base lies outside it, so the
-    // half can match exactly at a locus whose alignment has a change charged to it. Only the
-    // exact read, which takes no leading deletion, stays a super-seed.
-    if (Use_Edit) return 0;
     const unsigned long* C = L.Same_Count[L.Strand];
+    // --edit: aligning a super-seed region exactly on the seed's diagonal costs no more, but
+    // joining it to the rest at its left end may take deletions just before its first base,
+    // which are charged to it (benchmark/edit_distance.md). Its right end joins by changes
+    // charged outside it. So only regions starting at the read's start (no leading deletion)
+    // stay super-seeds: LH and its outer quarter.
+    if (Use_Edit) {
+        if (P.Half != 1 || !Use_Edit_Same) return 0;
+        return P.Super == LQ_OUT && C[LQ_OUT + 1] ? C[LQ_OUT + 1] : C[0];
+    }
     return P.Super && C[P.Super + 1] ? C[P.Super + 1] : C[P.Half - 1];
 }
 
@@ -2009,8 +2016,11 @@ inline void Edit_Verify(Mm_Lane& L) {
     H.Pos = static_cast<unsigned long>(Guess);
     H.Mismatches = static_cast<char>(E);
     H.Mismatch_Char = H.Edit_Type = 0;
-    L.Res[RL_HITS].hits.push_back(H);
-    L.Res[RL_HITS].hitCount++;
+    // The 0|0 step's exact occurrences go to its list (RL_EXACT), for OP_COUNT_EXACT and the
+    // exact-read rules; a skipped window can only undercount them, which keeps them safe.
+    ForwardResults& To = E == 0 && L.Out == &L.Res[RL_EXACT] ? *L.Out : L.Res[RL_HITS];
+    To.hits.push_back(H);
+    To.hitCount++;
 }
 
 // --edit: a hit or a child node of an extension (Window: of a windowed one).

@@ -36,13 +36,35 @@ insertions and deletions each cost 1, in any mix.
   of a windowed path.
 - **Exact seeds are still exact strings,** so the searches, shared walks, stored ranges and
   the lookup table are unchanged.
-- **The half and quarter same-count drops are off in edit mode.**
-  - A deletion charged to a region's first base lies outside the region. So the region
-    can match exactly at a locus whose alignment still has a change charged to it.
-  - Found on chr21: RH matched exactly, the read's deletion sat at the LH/RH boundary, and
-    the half rule dropped the only cases that charge it.
-  - The exact read stays a super-seed: no leading deletion is ever taken, and an exact
-    locus is its own best alignment. So the k|0 drop and the middle third's drop remain.
+- **Same-count in edit mode: only regions that start at the read's start are
+  super-seeds.** These are the exact read, LH and LH's outer quarter.
+  - **Why:**
+    - Take seed X, as rare as an exact region H that holds it. Every alignment using X
+      exactly sits where H also occurs exactly, on X's diagonal.
+    - Re-aligning all of H on that diagonal costs no more, since the changes it removes
+      inside H pay for the shifts it needs at H's ends.
+    - At H's right end, the join is made by deletions charged to the next base, or by
+      insertions of the next read bases. Both are outside H.
+    - At H's left end, a shift of the other sign needs deletions just before H's first
+      base, which are charged to H. So H is not exact under the charging rule, unless H
+      starts at read position 0, where no leading deletion is taken.
+  - **Found on chr21:** RH matched exactly, the read's deletion sat at the LH/RH boundary,
+    and the RH rule dropped the only cases that charge it. So the RH and inner-quarter
+    rules stay off. `Same_Target_Of` serves only LH (or `LQ_OUT`) in edit mode;
+    `EDIT_SAME=0` turns that off for measuring.
+  - **The exact read** takes no leading deletion either, so the k|0 drop and the middle
+    third's drop remain.
+    - Until 2026-11-27 they never fired in edit mode. The 0|0 step's exact hits went to
+      `RL_HITS` through `Edit_Verify`, so `OP_COUNT_EXACT` saw 0.
+    - Now a check that finds the whole read with 0 changes during that step records it
+      in the step's list. A window already covered can only undercount, which keeps the
+      rules safe.
+  - **What they save now:**
+    - all rules on against `--no-same-count`: 5–7% on E. coli exact reads at `-n 4..7`,
+      2–3% on chr21 exact reads, nothing on reads with 4 changes;
+    - per exact read at `-n 7`, the LH rule stops about 4 seed searches, and the k|0
+      drop about 1 extension.
+    - Little time is left in the seed cases: most of it is in the row checks.
 - **`--known` is turned off,** because its table assumes ungapped positions.
 
 ## What the search does
