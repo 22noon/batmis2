@@ -20,6 +20,13 @@ insertions and deletions each cost 1, in any mix.
     - Walking left, it takes it after consuming i.
   - So both directions put it in the same region.
   - Leading and trailing deletions are not taken; they are the same alignment, shifted.
+  - **A leftward walk takes a deletion charged to its tag's first base past the tag.**
+    Consuming that base ends the tag, so a node that has consumed the whole tag goes one
+    level further (`Edit_Tag_End`). There it gives the hit, or takes deletions charged to
+    that base. Without this level, such a deletion was never taken.
+    - The old whole-read check hid the gap: it recovered the alignment from an inferior
+      path at the locus.
+    - The row-by-row check exposed it: one chr21 d1 locus at `-n 7`.
 - **The same rule keeps the bounds from failed half searches valid.** If read[0, d) does not
   occur, a hit has a change charged before d. The bounds give the 1|1 windows and the
   LH/RH narrow windows.
@@ -67,19 +74,47 @@ insertions and deletions each cost 1, in any mix.
   - **What it removes:** equal-cost permutations, such as (insert x, substitute x+1)
     against (substitute x, insert x+1), and their deferrals.
   - **Scope:** not in windowed extensions, which count change positions.
-- **Located single rows (`Edit_Verify`):** a located single-row path is one genome locus. So
-  instead of walking on, the whole read is checked there. This is your shifted-Hamming
-  idea, made exact as Landau–Vishkin:
-  - for each change count and each diagonal (a shift of the read against the genome),
-    the furthest read base is extended with the word compare that the Hamming located
-    path uses (`First_Mismatch`, 32 bases a word);
-  - a substitution stays on its diagonal, and an indel moves to the next one;
-  - this costs O(K²) word compares.
-
-  A per-read list of windows already checked skips repeats at the same locus.
+- **Small ranges stop branching (`Edit_Node`):**
+  - A range of at most 8 rows is taken as that many loci. Each row's SA value is decoded
+    (`Row_Sa`: LF steps to a sampled row), and only the rest of the read is checked there.
+    The path's string already fixes how the bases it matched align.
+  - **Why ranges, not only single rows:** at `-n 7`, most extension nodes hold 2–16 rows
+    (4.3M of 4.9M nodes on E. coli exact reads), and only 31k ever narrow to one row.
+    Under indels a small range keeps branching three or more ways per base without
+    narrowing. Checking it row by row is far cheaper on E. coli.
+  - **The limit:** `EDIT_ROWS`, default 8. Higher limits gain nothing on E. coli and cost
+    on chr21, whose repeat copies mostly fail the check and would share more of the walk.
+    - A test that verified a range only when its rows were one locus at shifted offsets
+      (starts within 2K) lost the gain: the ranges that pay are distinct loci.
+- **The check (`Shift_Hamming`): your shifted-Hamming idea, used directly.**
+  - Compare the rest of the read by Hamming (`First_Mismatch`, 32 bases a word) on the
+    row's diagonal. At the first mismatch x, try:
+    - a substitution, which goes on past x;
+    - skipping one genome base (a deletion), which shifts the diagonal by one;
+    - skipping read base x (an insertion), which shifts it the other way.
+  - Each continuation goes on by Hamming, within the budget −n minus the changes so far.
+  - **Exact:** taking each match as far as it goes before a change never loses an
+    alignment.
+  - **Kept polynomial by a dominance rule:** a path that reaches a diagonal with as many
+    changes as an earlier one, but no further along the read, is dropped.
+    - A plain depth-first search grows as 3^budget. On chr21 it made 100M calls for
+      458k checks, because repeat copies that fail are reached with most of their budget.
+    - A memo keyed by (diagonal, position) overflowed.
+  - **Why the scheme stays complete:** any locus alignment with ≤ K changes is followed
+    by some case's path. When that path becomes a small range, its rest has at most the
+    remaining budget, which the check finds.
+  - **Fallback:** a whole-read banded DP aligns the read instead near genome ends, and
+    for rows located elsewhere with gaps (whose `Pos` may be the other end's diagonal).
+- **Windows with a hit** (per read and strand) skip later checks inside them. Output
+  aligns that window to its best anyway. A failed check is not recorded: it says nothing
+  about other paths to the locus.
 - **Index switches (`Mm_Start_Switch`):** the seed is re-searched in the other index as its
   genome string. That is the segment with its recorded changes applied, with deletions
   ordered by walk direction.
+  - The string sits at `Patched + MAXTAG/2`, and the lane records where (`Patched_At`).
+  - Batch mode re-points a lane's string when it moves the lane. It used to assume the
+    read's offset, so a lane moved during an edit switch searched the wrong string.
+    - That lost 5 chr21 d2 loci at `-n 4` with batch 16 only.
 - **Output (`Encode_Sam_Edit`):**
   - every candidate is aligned again by a banded DP (`Edit_Align`), which gives the
     CIGAR, NM and MD;
@@ -106,6 +141,8 @@ insertions and deletions each cost 1, in any mix.
 | E. coli 100 bp, all classes | 2, 4, 7 | 0 | 0 | clean |
 | chr21 150 bp, all classes | 2, 4, 7 | 1 | 0 | clean |
 | E. coli 150 bp, batch 1 | 3, 7 | 0 | 0 | clean |
+| chr21 150 bp, batch 1 | 4, 7 | 1 | 0 | clean |
+| E. coli 150 bp, index sampling every 8th SA row | 2, 4, 7 | 0 | 0 | |
 
 - **The one chr21 miss is at a sequence of Ns.** Columba aligns the read's last 7 bases
   against N at NM 6. BatMis, as in mismatch mode, drops locations that cover an N.
@@ -115,49 +152,61 @@ and `make test` passes.
 
 ## Speed
 
-Search and output time in seconds, one core, 2,000 reads per class:
+Search and output time in seconds, one core, 2,000 reads of 150 bp per class. The indexes
+store every SA row; on an E. coli index that samples every 8th row, the times are within
+10%.
 
 | genome | -n | class | batmis1 `--edit` | batmis1 mismatches | Columba edit |
 |---|---|---|---:|---:|---:|
-| E. coli 150 bp | 2 | e0 | 0.041 | 0.015 | 0.061 |
-| | 2 | i1d1 | 0.039 | 0.013 | 0.044 |
-| | 2 | m4 | 0.013 | 0.012 | 0.033 |
-| | 2 | random | 0.010 | 0.010 | 0.017 |
-| | 4 | e0 | 0.075 | 0.012 | 0.041 |
-| | 4 | i1d1 | 0.054 | 0.013 | 0.039 |
-| | 4 | m4 | 0.043 | 0.012 | 0.031 |
-| | 4 | random | 0.009 | 0.008 | 0.012 |
-| | 7 | e0 | 0.59 | 0.021 | 0.065 |
-| | 7 | i1d1 | 0.33 | 0.024 | 0.060 |
-| | 7 | m4 | 0.15 | 0.024 | 0.056 |
-| | 7 | random | 0.015 | 0.015 | 0.016 |
+| E. coli | 2 | e0 | 0.020 | 0.008 | 0.030 |
+| | 2 | i1d1 | 0.020 | 0.007 | 0.024 |
+| | 2 | m4 | 0.008 | 0.006 | 0.018 |
+| | 2 | random | 0.005 | 0.005 | 0.009 |
+| | 4 | e0 | 0.035 | 0.011 | 0.041 |
+| | 4 | i1d1 | 0.035 | 0.012 | 0.036 |
+| | 4 | m4 | 0.034 | 0.011 | 0.029 |
+| | 4 | random | 0.008 | 0.008 | 0.011 |
+| | 5 | e0 | 0.043 | 0.013 | 0.046 |
+| | 5 | m4 | 0.043 | 0.014 | 0.035 |
+| | 7 | e0 | 0.064 | 0.020 | 0.071 |
+| | 7 | i1d1 | 0.063 | 0.023 | 0.058 |
+| | 7 | m4 | 0.062 | 0.023 | 0.050 |
+| | 7 | random | 0.014 | 0.014 | 0.017 |
+| chr21 | 2 | e0 | 0.027 | 0.012 | 0.062 |
+| | 2 | m4 | 0.010 | 0.009 | 0.032 |
+| | 4 | e0 | 0.070 | 0.022 | 0.079 |
+| | 4 | i1d1 | 0.056 | 0.020 | 0.068 |
+| | 4 | m4 | 0.049 | 0.017 | 0.054 |
+| | 7 | e0 | 0.59 | 0.060 | 0.17 |
+| | 7 | i1d1 | 0.45 | 0.051 | 0.15 |
+| | 7 | m4 | 0.30 | 0.047 | 0.12 |
+| | 7 | random | 0.018 | 0.018 | 0.030 |
 
-(The `-n 2` row predates the state table.)
+How we got here, on E. coli exact reads:
 
-How we got here, on exact reads:
-- **First version:** 30 s at `-n 4`, almost all of it in a full DP per located path and per
-  output candidate.
-- **Banded DP plus the window list:** 3 s.
-- **Canonical rules plus skipping at output:** 0.16 s.
-- **Landau–Vishkin in the search:** 0.12 s.
-- **State table:** 0.075 s.
-- **At `-n 7`:** 1.38 s became 0.59 s, and nodes per read went from 8,800 to 1,300.
+| step | `-n 4` | `-n 7` |
+|---|---:|---:|
+| first version (full DP per located path and output candidate) | 30 s | |
+| banded DP plus the window list | 3 s | |
+| canonical rules plus skipping at output | 0.16 | |
+| Landau–Vishkin in the search | 0.12 | |
+| state table | 0.075 | 0.59 |
+| single rows by shifted Hamming (no gain: few nodes are single rows) | 0.072 | 0.57 |
+| ranges of ≤ 8 rows checked row by row | 0.034 | 0.068 |
 
-What is left at `-n 7`:
-- **Wide nodes near the seeds' starts.** Indels keep a node's range: an insertion keeps
-  the same range, and a deletion splits it four ways. So shallow trees stay wide much
-  longer than with substitutions.
-- **Deferrals.** Every node at a stage's count is deferred, since an indel is always
-  possible.
+- On chr21 at `-n 7` the same change took exact reads from 2.0 s to 0.59 s. Of that,
+  1.5 s to 1.1 s came from the dominance rule; the plain search was exponential.
+- **What is left on chr21 at `-n 7`:** checks at repeat copies that fail, 85% of the time
+  in `Shift_Hamming` and `First_Mismatch`.
 
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
-- **Speed at `-n 5..7` on near-exact reads:** 3–9× Columba. Ideas:
-  - defer only nodes that can still take a change in their remaining tag;
-  - share the state table across a read's steps where tags and counts agree;
-  - an exact-locus rule: once the read's best locus is known with 0 changes, prune wide
-    nodes whose strings occur only there.
+- **chr21 at `-n 7`:** 2.4–3.4× Columba. Repeat copies are checked again and again by
+  different cases and paths. Ideas:
+  - a per-read cache of failed (locus, rest, budget) checks;
+  - a cheap lower bound (e.g. q-gram counts) before the search;
+  - choosing the row limit by the remaining budget.
 - **Hit limit:** `-m` is applied after folding, but extensions still count their rows
   toward MaxHits while searching.
 - **batmis2:** not ported.

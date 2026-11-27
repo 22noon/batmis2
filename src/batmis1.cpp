@@ -6,6 +6,7 @@
 // a single-row path that reaches a sampled row is finished by comparing the read
 // with the genome there (see Locate). --no-ref skips them to save memory.
 #include <algorithm>
+#include <climits>
 #include <array>
 #include <cassert>
 #include <cctype>
@@ -209,6 +210,8 @@ bool Use_Same = true;
 // and SAM/BAM output; benchmark/edit_distance.md). Edit_Limit is -n.
 bool Use_Edit = false;
 int Edit_Limit = 0;
+// --edit: ranges of at most this many rows are checked row by row (Edit_Node).
+unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
 // path records its genome position in Pos at the first sampled row (Mark_Sampled).
 bool Track_Pos = false;
@@ -421,6 +424,27 @@ void Record_Mismatches(SARange& Tag, bool Right, int A, int B, const uint64_t* P
 // are matched. Right: revfmi, which indexes the reversed genome; the row stands for
 // read[0..Offset+Done). Otherwise fwfmi; the row stands for read[Offset+Len-Done..).
 // Returns false if the read would run off the genome (where the walk meets $).
+// Locate at any row whose SA value P is known (Row_Sa).
+bool Locate_At(long P, SARange& Tag, bool Right, int Offset, int Len, int Done) {
+    const long S = Right ? static_cast<long>(Text_Length) - (Offset + Done) - P : P - (Offset + Len - Done);
+    Tag.Skip = 1;
+    Tag.End = Tag.Start;
+    if (S < 0 || S + STRINGLENGTH > static_cast<long>(Text_Length)) return false;
+    Tag.Pos = S;
+    return true;
+}
+
+// The SA value of any row: LF steps back to a sampled row (as Sa_Decode's single walks).
+inline long Row_Sa(const ActiveBWT* fmi, unsigned long Row) {
+    long Steps = 0;
+    while (!Sampled(Row)) {
+        if (Row == fmi->inverseSa0) return Steps;  // the whole text's row: SA value 0
+        Row = BWTPsiMinusValue(fmi, static_cast<unsigned>(Row));
+        Steps++;
+    }
+    return static_cast<long>(fmi->saValue[Sample_Index(Row)]) + Steps;
+}
+
 bool Locate(const ActiveBWT* fmi, SARange& Tag, bool Right, int Offset, int Len, int Done) {
     const long P = fmi->saValue[Sample_Index(Tag.Start)];
     const long S = Right ? static_cast<long>(Text_Length) - (Offset + Done) - P : P - (Offset + Len - Done);
@@ -462,46 +486,6 @@ int First_Mismatch(unsigned long S, int A, int B, bool Right, const uint64_t* Pa
                 return W * 32 + (62 - __builtin_ctzll(Bits)) / 2;
     }
     return -1;
-}
-
-// --edit: the fewest changes (at most K; K + 1: more) aligning the whole read (Packed, L
-// bases) to a genome substring starting in [Lo, Lo + Span], by Landau-Vishkin: for each
-// change count, each diagonal's furthest read base, slid along by the word compare of
-// First_Mismatch (the located Hamming compare, shifted). Diagonal d puts read base i at
-// genome Lo + d + i; a deletion moves to d + 1, an insertion to d - 1.
-int Edit_Distance_LV(const uint64_t* Packed, int L, long Lo, int Span, int K) {
-    if (Lo - K < 0 || Lo + Span + K + L + 64 > static_cast<long>(Text_Length)) return -1;  // the caller aligns by DP
-    const int N = Span + 2 * K + 1, Base = K;  // index d + Base, d in [-K, Span + K]
-    int F[2][64 + 4 * MAX_MISMATCH_SEARCH + 8];
-    if (N > static_cast<int>(sizeof F[0] / sizeof F[0][0]) - 2) return -1;
-    auto Slide = [&](int d, int i) {
-        if (i >= L) return L;
-        const int x = First_Mismatch(static_cast<unsigned long>(Lo + d), i, L, true, Packed);
-        return x < 0 ? L : x;
-    };
-    int* Cur = F[0];
-    int* Prev = F[1];
-    for (int k = 0; k < N; k++) Cur[k] = -1;
-    for (int d = 0; d <= Span; d++) {
-        Cur[d + Base] = Slide(d, 0);
-        if (Cur[d + Base] >= L) return 0;
-    }
-    for (int e = 1; e <= K; e++) {
-        std::swap(Cur, Prev);
-        for (int k = 0; k < N; k++) {
-            int i = Prev[k] >= 0 ? Prev[k] + 1 : -1;                 // substitution
-            if (k > 0 && Prev[k - 1] >= 0) i = std::max(i, Prev[k - 1]);  // deletion: from d - 1
-            if (k + 1 < N && Prev[k + 1] >= 0) i = std::max(i, Prev[k + 1] + 1);  // insertion: from d + 1
-            if (i < 0) {
-                Cur[k] = -1;
-                continue;
-            }
-            i = std::min(i, L);
-            Cur[k] = Slide(k - Base, i);
-            if (Cur[k] >= L) return e;
-        }
-    }
-    return K + 1;
 }
 
 // Whether the rest of the segment matches at a located Tag (as Rest_Mismatches == 0).
@@ -1507,6 +1491,7 @@ struct Mm_Lane {
     unsigned long Width;     // TASK_SWITCH: the range's width, the same in both indexes
     uint64_t Packed[MAXTAG / 32 + 1];
     char Patched[MAXTAG];    // TASK_SWITCH: the read with the seed's mismatch applied
+    int Patched_At;          // TASK_SWITCH: where in Patched the searched string starts
     // Two-strand programs: the active strand (the fields above) and the other one.
     bool Two_Strands;
     unsigned char Strand;
@@ -1518,7 +1503,8 @@ struct Mm_Lane {
     unsigned long Same_Count[2][6];
     unsigned long Exact_Count[2];        // the read's exact occurrences by strand, from OP_COUNT_EXACT (0: none)
     unsigned long Same_Hit;              // the size at which Same_Count dropped the last search (0: none)
-    std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows aligned (centre, slack) by strand
+    std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows with a hit (centre, slack) by strand
+    bool Edit_Decoded = false;                       // --edit: Cur's Pos is from Edit_Node's decode
     // --edit: the extension states (range, read level, gap, last kind, forbidden base) the
     // current program step has expanded, with the fewest changes seen (Edit_Seen_State).
     struct Edit_State {
@@ -1930,23 +1916,92 @@ inline void Mm_Edit(SARange& T, Edit_Kind Kind, unsigned Base, int Pos) {
 // is one genome locus, so instead of walking on, the whole read is aligned there
 // (Edit_Align, the window widened by the path's gaps and -n): a hit with the locus's best
 // alignment if it has at most -n changes, put straight in RL_HITS (output aligns it again).
+// --edit: the fewest changes (at most B; B + 1: more) for the rest of the read from read
+// position I on, walking Right (to L) or left (to 0), on diagonal S (read base i against
+// genome S + i), by Hamming with one-base shifts: First_Mismatch finds the first mismatch
+// x, where a substitution goes on past x, a deletion (one genome base skipped) moves to
+// the next diagonal in the walk direction, and an insertion (x skipped) to the one before.
+// Taking each match as far as it goes before a change never loses an alignment, so the
+// search is exact. A path that reaches a diagonal with as many changes as an earlier one
+// but no further along the read is dropped: the earlier one's completions are as cheap
+// (the same lemma), and it was searched against a best no lower than now. Without that
+// the depth-first search grows as 3^B, which repeat copies that fail reach with most of
+// their budget.
+struct Shift_Search {
+    const uint64_t* Packed;
+    int L, Best;
+    bool Right;
+    long S0;
+    int Reach[2 * MAX_MISMATCH_SEARCH + 3][MAX_MISMATCH_SEARCH + 2];  // [diagonal][changes]: furthest x (walk order)
+
+    void Search(long S, int I, int Used) {
+        const int X = Right ? First_Mismatch(static_cast<unsigned long>(S), I, L, true, Packed)
+                            : First_Mismatch(static_cast<unsigned long>(S), 0, I + 1, false, Packed);
+        if (X < 0) {
+            Best = std::min(Best, Used);
+            return;
+        }
+        if (Used + 1 >= Best) return;
+        int& R = Reach[S - S0 + MAX_MISMATCH_SEARCH + 1][Used];
+        const int Far = Right ? X : -X;
+        if (Far <= R) return;
+        R = Far;
+        const int Step = Right ? 1 : -1;
+        auto Try = [&](long S2, int I2) {
+            if (Used + 1 >= Best) return;
+            if (Right ? I2 >= L : I2 < 0) Best = Used + 1;
+            else Search(S2, I2, Used + 1);
+        };
+        Try(S, X + Step);         // substitution
+        Try(S + Step, X);         // deletion
+        Try(S - Step, X + Step);  // insertion
+    }
+};
+
+int Shift_Hamming(const uint64_t* Packed, int L, long S, int I, bool Right, int B) {
+    static thread_local Shift_Search Q;
+    Q.Packed = Packed;
+    Q.L = L;
+    Q.Right = Right;
+    Q.S0 = S;
+    Q.Best = B + 1;
+    for (auto& Row : Q.Reach)
+        for (int& r : Row) r = INT_MIN;
+    Q.Search(S, I, 0);
+    return Q.Best;
+}
+
 inline void Edit_Verify(Mm_Lane& L) {
     const SARange& T = L.Cur;
     const int Len = static_cast<int>(L.All.size());
     const int Need = Edit_Limit + std::abs(static_cast<int>(T.Gap)) + 1;  // where the path's alignments can start
     const long Guess = static_cast<long>(T.Pos) - (L.Right ? T.Gap : 0);
-    // A window already aligned for this read strand that holds every start this one needs
-    // has given its best alignment (and hit) there already.
+    // A window that already gave this read strand a hit and holds every start this one
+    // needs: output aligns that window to its best already.
     for (const auto& W : L.Edit_Seen[L.Strand])
         if (Guess - Need >= W.first - W.second && Guess + Need <= W.first + W.second) return;
     const int Slack = Need + Edit_Limit;
-    L.Edit_Seen[L.Strand].push_back({Guess, Slack});
-    int E = Edit_Distance_LV(L.Packed, Len, Guess - Slack, 2 * Slack, Edit_Limit);
-    if (E < 0) {
+    const int B = Edit_Limit - T.Mismatches;
+    if (B < 0) return;
+    // The path fixes the alignment of what it matched; only the rest of the read is
+    // searched, from the row's end on its diagonal Pos. A row located elsewhere (an exact
+    // seed's, or an earlier stage's) with gaps, whose Pos may be its other end's diagonal,
+    // is aligned whole instead.
+    const long S = static_cast<long>(T.Pos);
+    int E;
+    if (S - Edit_Limit < 0 || S + Len + Edit_Limit + 64 > static_cast<long>(Text_Length) || (!L.Edit_Decoded && T.Gap)) {
         long Start;
         E = Edit_Align(L.All.data(), Len, Guess, Slack, Edit_Limit, Start);
+    } else {
+        const int Done = T.Level - 1, Tag_Len = static_cast<int>(L.Tag.size());
+        const int I = L.Right ? L.Offset + Done : L.Offset + Tag_Len - Done - 1;
+        const bool Ended = L.Right ? I >= Len : I < 0;
+        const int R = Ended ? 0 : Shift_Hamming(L.Packed, Len, S, I, L.Right, B);
+        if (R > B) return;
+        E = T.Mismatches + R;
     }
     if (E > Edit_Limit) return;
+    L.Edit_Seen[L.Strand].push_back({Guess, Slack});
     // Output aligns it again over the same window: Pos the window's centre, Gap its width.
     SARange H = T;
     H.Skip = 1;
@@ -1961,6 +2016,13 @@ inline void Edit_Verify(Mm_Lane& L) {
 // --edit: a hit or a child node of an extension (Window: of a windowed one).
 inline bool Edit_Push(Mm_Lane& L, SARange& T, bool Window, bool Consumed) {
     const int Len = static_cast<int>(L.Tag.size());
+    // A left walk takes a deletion charged to x just after consuming x; for the tag's
+    // first base (Offset, consumed last) that is past the tag: Level Len + 1 (Edit_Tag_End).
+    if (Consumed && T.Level == Len && !L.Right && L.Offset > 0) {
+        T.Level = Len + 1;
+        L.Stack.push_back(T);
+        return false;
+    }
     if (Consumed && T.Level == Len) {
         if (Window ? !Windows_Hold(T, L.W, L.Offset, L.Offset + Len) : T.Mismatches != L.Count) return false;
         L.Out->hits.push_back(T);
@@ -1969,6 +2031,46 @@ inline bool Edit_Push(Mm_Lane& L, SARange& T, bool Window, bool Consumed) {
     }
     if (Consumed) T.Level++;
     L.Stack.push_back(T);
+    return false;
+}
+
+// --edit: a left walk's node that has consumed its whole tag (Level Len + 1, Edit_Push):
+// the hit if it has its count, and deletions charged to the tag's first base (Offset),
+// which the walk takes only now. At the count (not windowed) the node is deferred, its
+// deletions for the next round. Returns true when MaxHits stops the task.
+inline bool Edit_Tag_End(Mm_Lane& L, SARange Range, bool Window) {
+    const int Len = static_cast<int>(L.Tag.size()), a = L.Offset;
+    if (Window ? Windows_Hold(Range, L.W, L.Offset, L.Offset + Len) : Range.Mismatches == L.Count) {
+        SARange H = Range;
+        H.Level = Len;
+        L.Out->hits.push_back(H);
+        L.Out->hitCount += H.Skip ? 1 : H.End - H.Start + 1;
+        if (L.TaskMaxHits && L.Out->hitCount >= L.TaskMaxHits) return true;
+    }
+    if (Range.Last_Op == 1) return false;  // a deletion next to an insertion: one substitution
+    if (!Window && Range.Mismatches >= L.Count) {
+        Range.Forbidden_Base = NO_BASE;
+        L.Out->mismatches.push_back(Range);
+        return false;
+    }
+    if (Window ? !Window_Can_Change(Range, L.W, a) : Range.Mismatches >= L.Count) return false;
+    Branch_Detect(Range, L.Fmi, L.Offset);
+    struct { unsigned long Start, End; } Branches[4];
+    unsigned char Has[4];
+    for (int b = 0; b < 4; b++) {
+        Branches[b].Start = Branch_Ranges[b].Start;
+        Branches[b].End = Branch_Ranges[b].End;
+        Has[b] = Branch_Characters[b] != 0;
+    }
+    for (int b = 0; b < 4; b++) {
+        if (!Has[b]) continue;
+        SARange T = Range;
+        T.Forbidden_Base = NO_BASE;
+        T.Start = Branches[b].Start;
+        T.End = Branches[b].End;
+        Mm_Edit(T, EDIT_DEL_L, b, a);
+        if (Edit_Push(L, T, Window, false)) return true;
+    }
     return false;
 }
 
@@ -2018,12 +2120,39 @@ inline bool Edit_Seen_State(Mm_Lane& L, const SARange& T) {
 // the task.
 inline bool Edit_Node(Mm_Lane& L, SARange Range, bool Window) {
     const int Len = static_cast<int>(L.Tag.size());
-    if (Use_Ref && (Range.Skip || (Range.End == Range.Start && Sampled(Range.Start)))) {
+    if (Use_Ref && Range.Skip) {
         L.Cur = Range;
-        L.Sub = Range.Skip ? MM_LOCATED : MM_LOCATE;
+        L.Edit_Decoded = false;
+        L.Sub = MM_LOCATED;
+        return false;
+    }
+    // A single row is one genome locus: decoded here (no branching on), the rest of the
+    // read is checked there by shifted Hamming (Edit_Verify).
+    if (Use_Ref && Range.End == Range.Start) {
+        L.Cur = Range;
+        if (!Locate_At(Row_Sa(L.Fmi, Range.Start), L.Cur, L.Right, L.Offset, Len, Range.Level - 1)) return false;
+        L.Edit_Decoded = true;
+        L.Sub = MM_LOCATED;
+        return false;
+    }
+    // A range of a few rows is as many loci: each row is checked as a single row. Under
+    // edits such ranges branch on for long without narrowing (benchmark/edit_distance.md:
+    // most nodes at -n 7 have 2-16 rows). Repeat-rich genomes prefer a lower limit, where
+    // the walk shares more between copies that mostly fail.
+    if (Use_Ref && Range.End - Range.Start < Edit_Rows) {
+        const SARange Saved = L.Cur;  // a cross extension's caller keeps its search range there
+        for (unsigned long r = Range.Start; r <= Range.End; r++) {
+            L.Cur = Range;
+            L.Cur.Start = r;
+            if (!Locate_At(Row_Sa(L.Fmi, r), L.Cur, L.Right, L.Offset, Len, Range.Level - 1)) continue;
+            L.Edit_Decoded = true;
+            Edit_Verify(L);
+        }
+        L.Cur = Saved;
         return false;
     }
     if (!Window && Edit_Seen_State(L, Range)) return false;
+    if (Range.Level > Len) return Edit_Tag_End(L, Range, Window);
     const int x = Mm_Read_Pos(L, Range.Level);
     const unsigned Expected = Mm_Base(L, Range.Level);
     // Canonical insertions: just after inserting read base c, a next read base equal to c is
@@ -2388,6 +2517,7 @@ inline void Mm_Start_Switch(Mm_Lane& L, const SARange& Seed, unsigned Seg, bool 
     L.Right = Right;
     L.Fmi = Right ? revfmi : fwfmi;
     L.Tag = std::string_view(L.Patched + Offset, S.size());
+    L.Patched_At = Offset;
     if (Use_Edit && (Seed.Edit_Type || Seed.Gap)) {  // the seed's genome string: the segment with its changes
         const int N = std::min<int>(Seed.Mismatches, MAX_MISMATCHES_BOUND);
         int m = 0;
@@ -2409,6 +2539,7 @@ inline void Mm_Start_Switch(Mm_Lane& L, const SARange& Seed, unsigned Seg, bool 
             if (Keep) L.Patched[MAXTAG / 2 + m++] = c;
         }
         L.Tag = std::string_view(L.Patched + MAXTAG / 2, m);
+        L.Patched_At = MAXTAG / 2;  // --edit: the seed's genome string
     }
     L.Offset = Offset;
     L.Width = Seed.Skip ? 1 : Seed.End - Seed.Start + 1;
@@ -2890,7 +3021,7 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
                 continue;
             }
             std::swap(L, Lanes[--Active]);  // no reads left: close the gap (keeps the stacks' memory)
-            if (L.Switching) L.Tag = std::string_view(L.Patched + L.Offset, L.Tag.size());  // the moved lane's own copy
+            if (L.Switching) L.Tag = std::string_view(L.Patched + L.Patched_At, L.Tag.size());  // the moved lane's own copy
         }
     }
 }
