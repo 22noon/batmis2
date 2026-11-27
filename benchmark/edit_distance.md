@@ -128,8 +128,16 @@ insertions and deletions each cost 1, in any mix.
   - **Fallback:** a whole-read banded DP aligns the read instead near genome ends, and
     for rows located elsewhere with gaps (whose `Pos` may be the other end's diagonal).
 - **Windows with a hit** (per read and strand) skip later checks inside them. Output
-  aligns that window to its best anyway. A failed check is not recorded: it says nothing
-  about other paths to the locus.
+  aligns that window to its best anyway.
+- **Failed checks** are remembered per read by exactly what the check depends on: the
+  anchor diagonal, where the rest starts, the direction, the strand and the budget
+  (`Edit_Fails`). A later check with the same key and no more budget is skipped.
+  - A failure says nothing about the locus itself, since another path may reach it with
+    a cheaper prefix. So the key is the rest's start, not the locus.
+  - On chr21 at `-n 7` it skips 34% of the failing checks on exact reads (26% on m4),
+    and 7–13% of the time. Checks that reach the same locus by another key are 52% of
+    failures but would need a whole-read check to skip safely.
+  - It changes nothing on E. coli. `EDIT_FAILS=0` turns it off, for measuring.
 - **Index switches (`Mm_Start_Switch`):** the seed is re-searched in the other index as its
   genome string. That is the segment with its recorded changes applied, with deletions
   ordered by walk direction.
@@ -199,9 +207,9 @@ store every SA row; on an E. coli index that samples every 8th row, the times ar
 | | 4 | e0 | 0.070 | 0.022 | 0.079 |
 | | 4 | i1d1 | 0.056 | 0.020 | 0.068 |
 | | 4 | m4 | 0.049 | 0.017 | 0.054 |
-| | 7 | e0 | 0.59 | 0.060 | 0.17 |
-| | 7 | i1d1 | 0.45 | 0.051 | 0.15 |
-| | 7 | m4 | 0.30 | 0.047 | 0.12 |
+| | 7 | e0 | 0.52 | 0.060 | 0.17 |
+| | 7 | i1d1 | 0.38 | 0.051 | 0.15 |
+| | 7 | m4 | 0.27 | 0.047 | 0.12 |
 | | 7 | random | 0.018 | 0.018 | 0.030 |
 
 How we got here, on E. coli exact reads:
@@ -218,15 +226,20 @@ How we got here, on E. coli exact reads:
 
 - On chr21 at `-n 7` the same change took exact reads from 2.0 s to 0.59 s. Of that,
   1.5 s to 1.1 s came from the dominance rule; the plain search was exponential.
+- The failed-check cache then took chr21 `-n 7` exact reads from 0.56 s to 0.52 s.
 - **What is left on chr21 at `-n 7`:** checks at repeat copies that fail, 85% of the time
   in `Shift_Hamming` and `First_Mismatch`.
+  - 135 checks per read, 89% failing, against 1.6 per read on E. coli.
+  - 70% of failing checks start with 6 or 7 of the 7 changes left, at copies that agree
+    with the read over only 0–19 bases of the region.
+  - A failing copy is checked 2.9 times on average (up to 624), by different cases,
+    prefixes and program steps.
 
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
-- **chr21 at `-n 7`:** 2.4–3.4× Columba. Repeat copies are checked again and again by
-  different cases and paths. Ideas:
-  - a per-read cache of failed (locus, rest, budget) checks;
+- **chr21 at `-n 7`:** 2.3–3.1× Columba. Ideas:
+  - remembering failures per locus, which needs a whole-read check on a first failure;
   - a cheap lower bound (e.g. q-gram counts) before the search;
   - choosing the row limit by the remaining budget.
 - **Hit limit:** `-m` is applied after folding, but extensions still count their rows

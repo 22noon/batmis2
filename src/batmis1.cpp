@@ -210,9 +210,11 @@ bool Use_Same = true;
 // and SAM/BAM output; benchmark/edit_distance.md). Edit_Limit is -n.
 bool Use_Edit = false;
 int Edit_Limit = 0;
-// --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 // --edit: Same_Count for seeds inside LH (EDIT_SAME=0 turns it off, for measuring).
 bool Use_Edit_Same = !std::getenv("EDIT_SAME") || std::atoi(std::getenv("EDIT_SAME")) != 0;
+// --edit: the read's failed rest checks are remembered (EDIT_FAILS=0 turns it off, for measuring).
+bool Use_Edit_Fails = !std::getenv("EDIT_FAILS") || std::atoi(std::getenv("EDIT_FAILS")) != 0;
+// --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
 // path records its genome position in Pos at the first sampled row (Mark_Sampled).
@@ -1507,6 +1509,16 @@ struct Mm_Lane {
     unsigned long Same_Hit;              // the size at which Same_Count dropped the last search (0: none)
     std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows with a hit (centre, slack) by strand
     bool Edit_Decoded = false;                       // --edit: Cur's Pos is from Edit_Node's decode
+    // --edit: the read's rest checks that failed, keyed by what Shift_Hamming depends on
+    // (anchor diagonal, rest start, direction, strand), with the largest budget that failed.
+    // Open addressing; Gen marks the read, so a new read clears it by Fail_Gen++.
+    struct Edit_Fail {
+        unsigned long Key;
+        unsigned Gen;
+        int B;
+    };
+    std::vector<Edit_Fail> Edit_Fails;
+    unsigned Fail_Gen = 0, Fail_N = 0;
     // --edit: the extension states (range, read level, gap, last kind, forbidden base) the
     // current program step has expanded, with the fewest changes seen (Edit_Seen_State).
     struct Edit_State {
@@ -1978,6 +1990,21 @@ int Shift_Hamming(const uint64_t* Packed, int L, long S, int I, bool Right, int 
     return Q.Best;
 }
 
+// The read's failed-check slot for Key (Edit_Fails): its entry, or the empty one it goes in.
+Mm_Lane::Edit_Fail& Edit_Fail_Slot(Mm_Lane& L, unsigned long Key) {
+    if (2 * (L.Fail_N + 1) > L.Edit_Fails.size()) {  // grow to keep it at most half full
+        std::vector<Mm_Lane::Edit_Fail> Old(std::max<size_t>(256, 2 * L.Edit_Fails.size()), Mm_Lane::Edit_Fail{0, 0, 0});
+        Old.swap(L.Edit_Fails);
+        L.Fail_N = 0;
+        for (const auto& F : Old)
+            if (F.Gen == L.Fail_Gen) { Edit_Fail_Slot(L, F.Key) = F; L.Fail_N++; }
+    }
+    const size_t Mask = L.Edit_Fails.size() - 1;
+    size_t i = (Key * 0x9E3779B97F4A7C15ULL) >> 20 & Mask;
+    while (L.Edit_Fails[i].Gen == L.Fail_Gen && L.Edit_Fails[i].Key != Key) i = (i + 1) & Mask;
+    return L.Edit_Fails[i];
+}
+
 inline void Edit_Verify(Mm_Lane& L) {
     const SARange& T = L.Cur;
     const int Len = static_cast<int>(L.All.size());
@@ -2003,8 +2030,28 @@ inline void Edit_Verify(Mm_Lane& L) {
         const int Done = T.Level - 1, Tag_Len = static_cast<int>(L.Tag.size());
         const int I = L.Right ? L.Offset + Done : L.Offset + Tag_Len - Done - 1;
         const bool Ended = L.Right ? I >= Len : I < 0;
-        const int R = Ended ? 0 : Shift_Hamming(L.Packed, Len, S, I, L.Right, B);
-        if (R > B) return;
+        int R = 0;
+        if (!Ended) {
+            // The check depends only on (S, I, direction, strand) and B: one that failed
+            // with at least this budget fails again, whatever path reached it.
+            Mm_Lane::Edit_Fail* F = nullptr;
+            if (Use_Edit_Fails) {
+                const unsigned long Key = static_cast<unsigned long>(S) << 15 | static_cast<unsigned long>(I) << 2 |
+                                          static_cast<unsigned long>(L.Strand) << 1 | (L.Right ? 1 : 0);
+                F = &Edit_Fail_Slot(L, Key);
+                if (F->Gen == L.Fail_Gen) {
+                    if (F->B >= B) return;
+                } else {
+                    *F = {Key, L.Fail_Gen, -1};
+                    L.Fail_N++;
+                }
+            }
+            R = Shift_Hamming(L.Packed, Len, S, I, L.Right, B);
+            if (R > B) {
+                if (F) F->B = B;
+                return;
+            }
+        }
         E = T.Mismatches + R;
     }
     if (E > Edit_Limit) return;
@@ -2999,6 +3046,11 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
             L.Exact_Count[0] = L.Exact_Count[1] = 0;
             L.Edit_Seen[0].clear();
             L.Edit_Seen[1].clear();
+            if (++L.Fail_Gen == 0) {  // wrapped: stale entries would look current
+                for (auto& F : L.Edit_Fails) F.Gen = 0;
+                L.Fail_Gen = 1;
+            }
+            L.Fail_N = 0;
             L.Edit_PC = -1;
             Mm_Run(L, MaxHits);
             if (!L.Done_Read) return true;
