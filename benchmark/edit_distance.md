@@ -318,6 +318,51 @@ These figures are from before the case limits. With them, at `-n 7`:
   - The incomplete version saved only 8% on chr21 `-n 7`: 89% of the compare calls are in
     stages 6 and 7 anyway.
 
+### Letting found hits drop seed cases (measured, not built)
+
+- **The rule:**
+  - every hit of a seed case contains its seed s exactly;
+  - if the hits already found mark as many distinct occurrences of s as s's SA range holds,
+    the case can only rediscover found loci, and can be dropped;
+  - the exact-read Same_Count rule is the special case where only exact hits are known;
+  - the argument is about loci, not change patterns, so it holds under edits.
+- **How it was measured:**
+  - a scratch build charged each extension's `Edit_Node` and `Edit_Verify` cycles to the seed
+    search it came from;
+  - offline, the found-hit sets were applied to each seed, from SAM CIGAR and MD:
+    - **E:** the exact hits;
+    - **H1, H2:** mismatch-mode hits with ≤ 1 or ≤ 2 mismatches ("Hamming first");
+    - **ORD:** edit hits with fewer changes than the case's stage;
+    - **ALL:** every hit (the upper bound);
+  - 2,000 reads per class, at `-n 4` and `-n 7`.
+- **Result: the droppable cases are the cheap ones.** The shares below are of the extension
+  cycles (`Edit_Node` and `Edit_Verify`), which on chr21 `-n 7` are about 75% of search
+  time.
+
+| | -n | droppable seeds (of those searched) | E | H2 | ORD | ALL |
+|---|---|---:|---:|---:|---:|---:|
+| chr21 e0 | 7 | 79–82% | 1% | 7% | 9% | 16% |
+| chr21 m4 | 7 | 0–80% | 0% | 0% | 1% | 8% |
+| chr21 i1d1 | 7 | 0–82% | 0% | 0% | 2% | 5% |
+| E. coli e0 | 7 | 97–99% | 54% | 59% | 60% | 68% |
+| E. coli m4, i1d1 | 7 | 0–98% | 0% | 0–1% | 12–38% | 81–82% |
+
+  - On chr21, the costly seeds are the repeated ones. Their copies are not hits, so no
+    set of found hits accounts for them.
+  - On E. coli the extension cycles are only about 1.5 ms of the 20 ms search, so even the
+    upper bound saves almost nothing.
+  - "Hamming first" (H1, H2) adds nothing over the exact hits for exact reads, and nothing at
+    all for reads with changes.
+  - So none of these were built.
+- **Where the time is instead: output.**
+  - Edit mode realigns every candidate by a banded DP (`Edit_Align`): about 6,750 cells at
+    `-n 7`, plus building the text.
+  - At `-n 7` that takes 37 ms of E. coli's 69 ms (search 20 ms), and 85 ms of chr21 e0's
+    263 ms. Mismatch mode's output takes 1–3 ms.
+  - A candidate the search found with 0 changes needs no DP. Its best alignment is the
+    first exact diagonal in the window, which is the DP's tie choice, and a few word
+    compares find it.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
