@@ -579,6 +579,60 @@ These figures are from before the case limits. With them, at `-n 7`:
   - These are the same with the 1a6e395 build.
 - **Mismatch mode:** search time is unchanged within noise.
 
+### Mismatches first, then indels (revisited on Illumina-like reads, not built)
+
+- **The idea:** enumerate the mismatch hits at a budget first, and search indels only after,
+  since Illumina reads carry far more substitutions than indels.
+- **The reads:**
+  - best NM is 0–2 for about 80% of reads, and 4 or less for 94%;
+  - the best alignment needs an indel in 13–14% of reads with 0.1% indels, and under 1%
+    without.
+- **First hit (the default):** the edit search already takes about as long as the mismatch
+  search or less, per 20,000 reads:
+  - E. coli 41–48 ms against 42–70 ms;
+  - chr21 72–85 ms against 75–147 ms.
+  - With the round gate it stops at the read's best round. Running mismatches first would
+    add a whole mismatch search to save at most the indel part, so the total couldn't drop
+    below the mismatch-only time.
+- **All hits:** the edit search costs the same as the mismatch search on E. coli. On chr21 it
+  costs 1.3× at `-n 4` and 2.3–2.5× at `-n 7` (1,461–1,606 ms against 636–648 ms).
+  - That time goes into loci that all-hits mode must report: 30,375 edit records against
+    25,852 mismatch records.
+  - 7,677–10,488 of them are more than 1 change above their read's best, and 1% of reads
+    (in repeats) hold most of them.
+  - Searching indels later cannot skip those loci, and indel checks inside a hit's window
+    are already skipped.
+
+### `--strata x`: the best stratum and x more
+
+- **What it does:** reports, per read, only hits with at most (fewest changes found) + x.
+  - The search stops at the first round past that (`Mm_Run`, using `Mm_Step::Round`). Every
+    alignment with fewer changes than the round has already been found, so the result is
+    exactly the full output filtered per read.
+  - It turns `EDIT_FULL` on, because a partial count could set the best too low.
+  - It works with any `-m`.
+- **Checked against the full `-m 0` output filtered to best + x**, on Illumina-like reads, E. coli
+  and chr21, `-n 4, 7`, x = 0, 1, 2: the same loci and the same record counts in every case.
+  - Without `--strata`, output is byte-identical to before.
+- **Against Columba `-a best -x x`:**
+  - x = 0: the loci are exactly the same.
+  - x ≥ 1: Columba's output is wrong. With `-x 1` it leaves 4,812 more E. coli reads unmapped
+    than with `-x 0`, and for some reads it reports NM 3–4 loci while dropping their exact
+    ones. Its times are given, but its output is not a reference there.
+
+| 20,000 reads, ms (total) | all hits | x = 0 | x = 1 | x = 2 | Columba all | Columba x = 0 | x = 1 | x = 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| E. coli, indels, `-n 4` | 130.4 | 82.6 | 100.0 | 116.1 | 423.9 | 324.4 | 468.1 | 547.2 |
+| E. coli, indels, `-n 7` | 247.0 | 92.4 | 112.8 | 135.5 | 662.1 | 340.2 | 634.8 | 771.7 |
+| chr21, indels, `-n 4` | 299.1 | 123.6 | 159.8 | 207.8 | 742.3 | 601.5 | 965.8 | 1065.0 |
+| chr21, indels, `-n 7` | 1770.2 | 155.5 | 218.2 | 351.3 | 1754.9 | 667.7 | 1275.2 | 1511.2 |
+| chr21, no indels, `-n 7` | 2019.8 | 149.7 | 210.9 | 311.5 | 1847.7 | 561.6 | 1322.7 | 1564.8 |
+
+- **Speed against all hits:** on chr21 `-n 7`, x = 1 is 8–10× faster.
+- **Speed against Columba:** batmis1 is 3.7–6.3× faster than Columba at the same x.
+- **Noise:** Columba's all-hits times here are higher than in the run above (E. coli
+  `-n 4`: 424 against 323 ms), so compare within a table.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.

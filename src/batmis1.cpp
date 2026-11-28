@@ -223,6 +223,9 @@ bool Use_Edit_Full = std::getenv("EDIT_FULL") && std::atoi(std::getenv("EDIT_FUL
 // --edit with -m > 0: a hit counts toward MaxHits only once every round before its count has
 // run, so the first hits are the best (Mm_Step::Round; EDIT_SETTLE=0: off, for measuring).
 bool Edit_Settle = false;
+// --edit --strata x: report only hits with at most the read's best changes plus x; the search
+// stops at the first round past that (Mm_Run). -1: every hit within -n.
+int Edit_Strata = -1;
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
@@ -2789,15 +2792,36 @@ inline void Mm_Keep_Rest(Mm_Lane& L, const Mm_Step& P, std::string_view Seg, int
 
 // Runs the lane's program until it starts a task or ends (Done_Read). Called when a
 // read starts and whenever its task finishes.
+// --strata: the fewest changes among the read's hits so far, both strands (counts are whole,
+// Use_Edit_Full); a large value when there are none.
+int Edit_Best_Found(const Mm_Lane& L) {
+    int Best = 1 << 20;
+    auto Scan = [&](const ForwardResults* Res) {
+        if (!Res) return;
+        if (!Res[RL_EXACT].hits.empty()) Best = 0;
+        for (const SARange& H : Res[RL_HITS].hits) Best = std::min(Best, static_cast<int>(H.Mismatches));
+    };
+    Scan(L.Res);
+    if (L.Two_Strands) Scan(L.Other.Res);
+    return Best;
+}
+
 void Mm_Run(Mm_Lane& L, unsigned MaxHits) {
     for (;;) {
         const Mm_Step& P = L.Program[L.PC];
         Mm_Set_Strand(L, P.Strand);
-        if (Edit_Settle && P.Round > L.Released) {  // the rounds before P's have run: their hits count
-            for (int c = L.Released + 1; c <= P.Round; c++) {
-                if (L.Res) L.Res[RL_HITS].hitCount += L.Later[L.Strand][c];
-                if (L.Two_Strands && L.Other.Res) L.Other.Res[RL_HITS].hitCount += L.Later[1 - L.Strand][c];
-                L.Later[0][c] = L.Later[1][c] = 0;
+        if ((Edit_Settle || Edit_Strata >= 0) && P.Round > L.Released) {  // the rounds before P's have run
+            if (Edit_Settle)  // their hits count
+                for (int c = L.Released + 1; c <= P.Round; c++) {
+                    if (L.Res) L.Res[RL_HITS].hitCount += L.Later[L.Strand][c];
+                    if (L.Two_Strands && L.Other.Res) L.Other.Res[RL_HITS].hitCount += L.Later[1 - L.Strand][c];
+                    L.Later[0][c] = L.Later[1][c] = 0;
+                }
+            // --strata x: every alignment with fewer changes than this round has been found, so
+            // once the round is past the best hit's changes plus x, nothing left is reported.
+            if (Edit_Strata >= 0 && P.Round > Edit_Best_Found(L) + Edit_Strata) {
+                L.Done_Read = true;
+                return;
             }
             L.Released = P.Round;
         }
@@ -4268,6 +4292,11 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
         Kept.push_back(Best);
         i = j;
     }
+    if (Edit_Strata >= 0 && !Kept.empty()) {  // --strata: the best stratum and x more
+        int Top = Kept[0]->Changes;
+        for (const Aln* A : Kept) Top = std::min(Top, A->Changes);
+        Kept.erase(std::remove_if(Kept.begin(), Kept.end(), [&](const Aln* A) { return A->Changes > Top + Edit_Strata; }), Kept.end());
+    }
     std::stable_sort(Kept.begin(), Kept.end(), [](const Aln* a, const Aln* b) {
         return a->Changes != b->Changes ? a->Changes < b->Changes : a->Strand < b->Strand;
     });
@@ -4811,6 +4840,8 @@ void Usage(const char* prog) {
         "            reported gap-free (pure mismatches), not realigned\n"
         "  --edit-best  --edit: report each locus's best alignment instead (fewest changes,\n"
         "            gaps leftmost), aligning every hit's window\n"
+        "  --strata x  --edit: only hits with at most the read's fewest changes plus x\n"
+        "            (the search stops past them; default: every hit within -n)\n"
         "  --lookup  depth k of the start-of-search tables, 3-14 (default 6): 8*4^k bytes\n"
         "            per index; deeper is faster once there are more than about 4^k/3 reads\n"
         "            (see benchmark/lookup_table.md)\n"
@@ -4862,6 +4893,8 @@ int main(int argc, char** argv) {
             genomePrefix = argv[++i];
         } else if (std::strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             outputFile = argv[++i];
+        } else if (std::strcmp(argv[i], "--strata") == 0 && i + 1 < argc) {
+            Edit_Strata = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "-m") == 0 && i + 1 < argc) {
             maxHits = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
@@ -5008,7 +5041,7 @@ int main(int argc, char** argv) {
         Use_Known = false;
         // With a hit limit the search stops at its first hits: one counted from one side only
         // could be over -n and leave the read unmapped, so counts must be whole there.
-        if (maxHits > 0 && !std::getenv("EDIT_FULL")) Use_Edit_Full = true;
+        if ((maxHits > 0 || Edit_Strata >= 0) && !std::getenv("EDIT_FULL")) Use_Edit_Full = true;
         Edit_Settle = maxHits > 0 && (!std::getenv("EDIT_SETTLE") || std::atoi(std::getenv("EDIT_SETTLE")) != 0);
     }
     Track_Pos = samFormat && !useRef && samplingOk;
