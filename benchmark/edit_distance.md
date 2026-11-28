@@ -433,7 +433,7 @@ These figures are from before the case limits. With them, at `-n 7`:
     4,273 of 7,160 on chr21 e0 `-n 7`. Some of them are over the limit.
   - Output is still exact, because it aligns every window whole (Columba comparisons, the
     verifier). The search only hands output some windows that turn out empty.
-- **The fix, `EDIT_FULL=1` (off by default):** such a row, once its side passes, is aligned
+- **The fix, `EDIT_FULL=1` (on with `-m` > 0, see the first-hit section; off for `-m 0`):** such a row, once its side passes, is aligned
   whole in its window (`Edit_Align_LV`) and gets that count.
   - No hit's count is below its locus's best any more (E. coli and chr21, `-n 4, 7`, e0, m4,
     i1d1, d2).
@@ -479,6 +479,36 @@ These figures are from before the case limits. With them, at `-n 7`:
   - `Shift_Hamming` recording its operations into the hit.
   - It would save at most output's alignment time, about 10% of the run, from which the
     1–8% above comes off.
+
+### First hit (`-m 1`, the default) against all hits (`-m 0`), Illumina-like reads
+
+- **Reads:** 20,000 × 150 bp from `benchmark/paper/simulate_reads.py --mode realistic
+  --indel-rate 0.001 --random-fraction 0.05` (substitutions rising 0.1% → 1.5% along the
+  read, 0.1% indels). The real sets (ERR4207974, HG002) are only on the HPC.
+- **Partial counts lose reads under a hit limit.** The search stops at its first hits. A hit
+  counted from one side only can turn out over `-n`, and output then drops it, leaving the
+  read unmapped. On chr21 this happened to 5 reads at `-n 4` and 1 at `-n 7`.
+  - So `EDIT_FULL` is now on whenever `-m` > 0, and stays off for `-m 0`.
+  - With it on, no read is lost against `-m 0`, and `-m 0` output is unchanged.
+- **Time (best of 3, search + output):**
+
+| | `-m 0`, off | `-m 0`, `EDIT_FULL=1` | `-m 1`, off | `-m 1`, on (now default) |
+|---|---:|---:|---:|---:|
+| E. coli `-n 4` | 92.4 + 34.8 ms | 95.3 + 34.0 ms | 35.9 + 32.6 ms | 37.9 + 32.1 ms |
+| E. coli `-n 7` | 199.4 + 43.2 ms | 209.8 + 41.9 ms | 39.8 + 38.2 ms | 42.7 + 38.1 ms |
+| chr21 `-n 4` | 230.0 + 47.1 ms | 239.2 + 44.3 ms | 53.9 + 36.1 ms | 54.8 + 35.2 ms |
+| chr21 `-n 7` | 1264.5 + 186.5 ms | 1438.9 + 74.1 ms | 59.4 + 42.7 ms | 60.0 + 42.1 ms |
+
+- **With first hit, output is about half the run.**
+  - Its output is 32–42 ms, against 14–16 ms for mismatch mode on the same reads, so
+    aligning one candidate per read costs 18–27 ms per 20,000 reads.
+  - With the DP it was 158–276 ms, so furthest reach made first-hit runs 3–4× faster.
+- **The first hit is not always the read's best.**
+  - 12–55 of 20,000 reads get a hit with a higher NM than their best under `-m 0`. This
+    happens with or without `EDIT_FULL`.
+  - Cause: a row check uses the whole budget left, so an early round can report a hit with
+    up to `-n` changes before a later round finds a better locus. The stage-budget checks
+    that would order them lost hits (see above).
 
 ## Not done yet
 

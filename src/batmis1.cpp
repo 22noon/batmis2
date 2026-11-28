@@ -217,7 +217,8 @@ bool Use_Edit_Fails = !std::getenv("EDIT_FAILS") || std::atoi(std::getenv("EDIT_
 // --edit: a windowed extension's row check keeps its case's window counts (EDIT_CAPS=0: off, for measuring).
 bool Use_Edit_Caps = !std::getenv("EDIT_CAPS") || std::atoi(std::getenv("EDIT_CAPS")) != 0;
 // --edit: a row a hand-on step finishes is aligned whole, so every hit's count is its whole
-// read's (Edit_Verify). Off by default: output realigns anyway, and it costs 1-8% (EDIT_FULL=1: on).
+// read's (Edit_Verify). On with a hit limit (-m > 0), where a partial count can lose the read;
+// off for all hits (-m 0), where output realigns anyway and it costs 1-8%. EDIT_FULL=0/1 forces it.
 bool Use_Edit_Full = std::getenv("EDIT_FULL") && std::atoi(std::getenv("EDIT_FULL")) != 0;
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
@@ -4918,6 +4919,9 @@ int main(int argc, char** argv) {
         }
         Edit_Limit = maxMismatches;
         Use_Known = false;
+        // With a hit limit the search stops at its first hits: one counted from one side only
+        // could be over -n and leave the read unmapped, so counts must be whole there.
+        if (maxHits > 0 && !std::getenv("EDIT_FULL")) Use_Edit_Full = true;
     }
     Track_Pos = samFormat && !useRef && samplingOk;
     Text_Length = revfmi->textLength;
