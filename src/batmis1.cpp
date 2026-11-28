@@ -279,6 +279,46 @@ inline uint64_t Genome_Word(unsigned long G0) {
 
 inline unsigned Ref_Base(unsigned long G) { return Pac[G / 4] >> (6 - 2 * (G % 4)) & 3; }
 
+// --edit: the BAM CIGAR and MD:Z of an alignment given as operations in read order (M a
+// match, X a substitution, I an insertion, D a deletion) from genome position Start.
+void Ops_Cigar_MD(const std::vector<char>& Ops, long Start, std::vector<uint32_t>* Cigar, std::string* MD) {
+    if (Cigar) {
+        Cigar->clear();
+        for (std::size_t n = 0; n < Ops.size();) {
+            const char Op = Ops[n] == 'X' ? 'M' : Ops[n];
+            std::size_t r = 0;
+            while (n < Ops.size() && (Ops[n] == 'X' ? 'M' : Ops[n]) == Op) n++, r++;
+            Cigar->push_back(bam_cigar_gen(r, Op == 'M' ? BAM_CMATCH : Op == 'I' ? BAM_CINS : BAM_CDEL));
+        }
+    }
+    if (MD) {  // matches counted, mismatches and deletions as genome bases (N off the genome)
+        auto Base_At = [](long G) { return G >= 0 && G < static_cast<long>(Text_Length) ? Ref_Base(static_cast<unsigned long>(G)) : 4u; };
+        MD->clear();
+        int Run = 0;
+        long g = Start;
+        bool In_Del = false;
+        for (char Op : Ops) {
+            if (Op == 'M') {
+                Run++, g++;
+                In_Del = false;
+            } else if (Op == 'X') {
+                *MD += std::to_string(Run);
+                *MD += "ACGTN"[Base_At(g++)];
+                Run = 0;
+                In_Del = false;
+            } else if (Op == 'D') {
+                if (!In_Del) *MD += std::to_string(Run) + "^";
+                *MD += "ACGTN"[Base_At(g++)];
+                Run = 0;
+                In_Del = true;
+            } else {
+                In_Del = false;
+            }
+        }
+        *MD += std::to_string(Run);
+    }
+}
+
 // --edit: the best alignment of Read (base codes) with at most K changes, the whole read
 // against a genome substring starting in [G - Slack, G + Slack] (semi-global), by a DP
 // over the diagonals such an alignment can use. Returns the changes (K + 1: none within K);
@@ -338,39 +378,7 @@ int Edit_Align(const char* Read, int L, long G, int Slack, int K, long& Start, s
     Start = Lo + j0;
     if (Cigar || MD) {
         std::reverse(Ops.begin(), Ops.end());
-        if (Cigar) {
-            Cigar->clear();
-            for (std::size_t n = 0; n < Ops.size();) {
-                const char Op = Ops[n] == 'X' ? 'M' : Ops[n];
-                std::size_t r = 0;
-                while (n < Ops.size() && (Ops[n] == 'X' ? 'M' : Ops[n]) == Op) n++, r++;
-                Cigar->push_back(bam_cigar_gen(r, Op == 'M' ? BAM_CMATCH : Op == 'I' ? BAM_CINS : BAM_CDEL));
-            }
-        }
-        if (MD) {  // matches counted, mismatches and deletions as genome bases
-            MD->clear();
-            int Run = 0, g = j0 + 1;
-            bool In_Del = false;
-            for (char Op : Ops) {
-                if (Op == 'M') {
-                    Run++, g++;
-                    In_Del = false;
-                } else if (Op == 'X') {
-                    *MD += std::to_string(Run);
-                    *MD += "ACGTN"[Text[g++]];
-                    Run = 0;
-                    In_Del = false;
-                } else if (Op == 'D') {
-                    if (!In_Del) *MD += std::to_string(Run) + "^";
-                    *MD += "ACGTN"[Text[g++]];
-                    Run = 0;
-                    In_Del = true;
-                } else {
-                    In_Del = false;
-                }
-            }
-            *MD += std::to_string(Run);
-        }
+        Ops_Cigar_MD(Ops, Start, Cigar, MD);
     }
     return Best;
 }
@@ -4019,6 +4027,69 @@ inline bool Pack_Read(const std::string& R, uint64_t* W) {
     return true;
 }
 
+// --edit output: Edit_Align's alignment by furthest reach (Landau-Vishkin) on 32-base words
+// (First_Mismatch), for read W (Pack_Read) of L bases: the read is walked from its end, every
+// end diagonal free, and each level e (changes) keeps per diagonal t (read base r against
+// genome G - Slack + t + r, t within the DP's band) the lowest read position reached, taking
+// matches as far as they go. A substitution keeps t, an insertion (a read base alone) comes
+// from t - 1, a deletion (a genome base alone) from t + 1; ties prefer them in that order.
+// It ends at the first level where read position 0 is reached on a diagonal the DP may start
+// on ([0, 2 Slack]), the lowest such. Returns the changes (K + 1: none within K), or -2 when it
+// cannot run here (too near the genome's ends, or the band too wide): then the DP.
+int Edit_Align_LV(const uint64_t* W, int L, long G, int Slack, int K, long& Start, std::vector<uint32_t>* Cigar,
+                  std::string* MD) {
+    const long Lo = G - Slack;
+    const int Dmin = -K, Dmax = 2 * Slack + K, NB = Dmax - Dmin + 1;
+    constexpr int MAX_BAND = 128;
+    if (K > MAX_MISMATCH_SEARCH || NB > MAX_BAND || Lo + Dmin < 0 || Lo + Dmax + L + 64 > static_cast<long>(Text_Length)) return -2;
+    static thread_local int R[MAX_MISMATCH_SEARCH + 1][MAX_BAND];
+    static thread_local unsigned char From[MAX_MISMATCH_SEARCH + 1][MAX_BAND];
+    constexpr int None = INT_MAX;
+    auto Slide = [&](int t, int p) { return p > 0 ? First_Mismatch(static_cast<unsigned long>(Lo + t), 0, p, false, W) + 1 : 0; };
+    for (int e = 0; e <= K; e++) {
+        int Done = -1;
+        const int* Q = e ? R[e - 1] : nullptr;
+        for (int k = 0; k < NB; k++) {
+            int p = None;
+            unsigned char f = 0;
+            if (!e) {
+                p = L;
+            } else {
+                if (Q[k] != None && Q[k] > 0) p = Q[k] - 1, f = 1;                                    // substitution
+                if (k > 0 && Q[k - 1] != None && Q[k - 1] > 0 && Q[k - 1] - 1 < p) p = Q[k - 1] - 1, f = 2;  // insertion
+                if (k + 1 < NB && Q[k + 1] != None && Q[k + 1] > 0 && Q[k + 1] < p) p = Q[k + 1], f = 3;     // deletion
+            }
+            if (p != None) p = Slide(Dmin + k, p);
+            R[e][k] = p;
+            From[e][k] = f;
+            const int t = Dmin + k;
+            if (p == 0 && Done < 0 && t >= 0 && t <= 2 * Slack) Done = k;
+        }
+        if (Done < 0) continue;
+        // Traceback in read order: at each level, the matches down to where its move landed,
+        // then the move, then the level below on the move's diagonal.
+        static thread_local std::vector<char> Ops;
+        Ops.clear();
+        int k = Done;
+        Start = Lo + Dmin + k;
+        for (int l = e; l > 0; l--) {
+            const unsigned char f = From[l][k];
+            const int Prev = f == 2 ? k - 1 : f == 3 ? k + 1 : k;
+            const int At = f == 3 ? R[l - 1][Prev] : R[l - 1][Prev] - 1;  // the move's read position
+            Ops.insert(Ops.end(), static_cast<std::size_t>(At - R[l][k]), 'M');
+            Ops.push_back(f == 1 ? 'X' : f == 2 ? 'I' : 'D');
+            k = Prev;
+        }
+        Ops.insert(Ops.end(), static_cast<std::size_t>(L - R[0][k]), 'M');
+        if (Cigar || MD) Ops_Cigar_MD(Ops, Start, Cigar, MD);
+        return e;
+    }
+    return K + 1;
+}
+
+// --edit: EDIT_LV_OUT=0 aligns candidates by the DP instead of Edit_Align_LV (for measuring).
+bool Use_Edit_LV_Out = !std::getenv("EDIT_LV_OUT") || std::atoi(std::getenv("EDIT_LV_OUT")) != 0;
+
 // --edit: EDIT_EXACT_OUT=0 aligns every candidate by DP (for measuring).
 bool Use_Edit_Exact_Out = !std::getenv("EDIT_EXACT_OUT") || std::atoi(std::getenv("EDIT_EXACT_OUT")) != 0;
 
@@ -4043,7 +4114,7 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     Seen[0].clear();
     Seen[1].clear();
     uint64_t Packed[2][MAXTAG / 32 + 1];
-    const bool Packable[2] = {Use_Edit_Exact_Out && Pack_Read(Read[0], Packed[0]), Use_Edit_Exact_Out && Pack_Read(Read[1], Packed[1])};
+    const bool Packable[2] = {Pack_Read(Read[0], Packed[0]), Pack_Read(Read[1], Packed[1])};
     auto Try = [&](int Strand, long G, int Gap, bool Exact) {
         const int Need = Edit_Limit + std::abs(Gap) + 1;
         for (const auto& W : Seen[Strand])
@@ -4055,7 +4126,7 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
         // A candidate the search found exact: its best alignment is the window's first exact
         // start, which is the DP's choice too (no changes means no gaps, and ties go to the
         // smallest end). None found (it should not happen): the DP.
-        if (Exact && Packable[Strand] && G - Slack >= 0 && G + Slack + L + 64 <= static_cast<long>(Text_Length))
+        if (Exact && Use_Edit_Exact_Out && Packable[Strand] && G - Slack >= 0 && G + Slack + L + 64 <= static_cast<long>(Text_Length))
             for (long g = G - Slack; g <= G + Slack; g++)
                 if (Exact_At(Packed[Strand], L, g)) {
                     A.Changes = 0;
@@ -4065,6 +4136,14 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
                     All.push_back(std::move(A));
                     return;
                 }
+        if (Use_Edit_LV_Out && Packable[Strand]) {
+            const int C = Edit_Align_LV(Packed[Strand], L, G, Slack, Edit_Limit, A.Start, &A.Cigar, &A.MD);
+            if (C != -2) {
+                A.Changes = C;
+                if (C <= Edit_Limit) All.push_back(std::move(A));
+                return;
+            }
+        }
         A.Changes = Edit_Align(Read[Strand].data(), L, G, Slack, Edit_Limit, A.Start, &A.Cigar, &A.MD);
         if (A.Changes <= Edit_Limit) All.push_back(std::move(A));
     };

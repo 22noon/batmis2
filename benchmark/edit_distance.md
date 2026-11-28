@@ -375,9 +375,51 @@ These figures are from before the case limits. With them, at `-n 7`:
 | chr21 `-n 4` | 31.5 ms | 9.9 ms |
 | chr21 `-n 7` | 86.6 ms | 50.4 ms (the reads' 1,253 non-exact other hits still need the DP) |
 
-  - Reads with changes keep the full DP cost: 24 ms at `-n 4` and 39 ms at `-n 7` for
-    2,000 E. coli m4 or i1d1 reads, against a search of 10–21 ms. This is the next thing to
-    speed up.
+  - **Done: the other candidates by furthest reach (`Edit_Align_LV`).**
+    - The DP is replaced by the shifted-Hamming idea made semi-global: per change count
+      e and diagonal, the furthest read position reached, matching 32 bases a word
+      (`First_Mismatch`).
+      - A substitution keeps the diagonal, and a shift by one is an insertion or a deletion.
+      - The read is walked from its end, every end free, within the DP's band, and it stops
+        at the first e that reaches read position 0 on a diagonal the DP may start on.
+    - The traceback is those moves in read order, collapsed into the CIGAR and MD by the same
+      code as the DP's (`Ops_Cigar_MD`).
+    - Its cost grows with (diagonals × changes) word steps, where the DP's grows with
+      (read length × band) cells.
+    - Near the genome's ends, and for reads with N, the DP is used. `EDIT_LV_OUT=0` uses
+      the DP everywhere, for measuring.
+    - **Against the DP** (chr21 and E. coli, `-n 2, 4, 7`, six classes): every read has the
+      same records, NM and loci.
+      - Ties differ in up to 9% of reads (m4 at `-n 7`): an equally good alignment with the
+        changes placed elsewhere, or a start shifted by a few bases.
+      - The verifier passes them all: CIGARs recount against the genome, and no alignment
+        nearby has fewer changes.
+
+| output time | -n | DP | furthest reach |
+|---|---|---:|---:|
+| E. coli m4 | 4 | 26.5 ms | 7.4 ms |
+| E. coli i1d1 | 4 | 25.7 ms | 5.8 ms |
+| E. coli m4 | 7 | 42.1 ms | 9.1 ms |
+| E. coli i1d1 | 7 | 41.5 ms | 6.8 ms |
+| chr21 e0 | 7 | 61.2 ms | 22.0 ms |
+| chr21 m4 | 7 | 71.4 ms | 17.6 ms |
+| chr21 i1d1 | 7 | 83.1 ms | 21.4 ms |
+
+  - **Recording `Shift_Hamming`'s own operations in the hit** (its shifts as indels, its
+    mismatches as substitutions) was planned too, so that output could skip the
+    alignment.
+    - A hit's own alignment is not always its locus's best: `Edit_Seen` skips later
+      checks inside a hit window. So output would still have to prove that nothing better
+      lies in the window, which is the same furthest-reach run up to e − 1.
+    - With the run already this cheap, the recording would save only its last level and
+      the traceback, so it was not built.
+- **Dominance across change counts in `Shift_Hamming`** (tried, not kept):
+  - dropping a state when one on its diagonal with fewer changes had reached as far would
+    also cut a deletion next to an insertion, two changes landing where one substitution
+    does;
+  - the output was the same, and the search time was the same within noise, so the
+    existing pruning already catches those paths.
+  - The FM walk never takes an insertion next to a deletion (`Last_Op`).
 
 ## Not done yet
 
