@@ -359,9 +359,25 @@ These figures are from before the case limits. With them, at `-n 7`:
     `-n 7`, plus building the text.
   - At `-n 7` that takes 37 ms of E. coli's 69 ms (search 20 ms), and 85 ms of chr21 e0's
     263 ms. Mismatch mode's output takes 1–3 ms.
-  - A candidate the search found with 0 changes needs no DP. Its best alignment is the
-    first exact diagonal in the window, which is the DP's tie choice, and a few word
-    compares find it.
+  - **Done: exact candidates skip the DP.**
+    - A candidate the search found with 0 changes needs no DP. Its best alignment is the
+      first exact start in the window: with no changes there are no gaps, and the DP's
+      ties go to the smallest end.
+    - `Exact_At` finds it with word compares, falling back to the DP if none matches.
+    - The SAM output is byte-identical to the DP's over 38 runs (chr21 and E. coli,
+      `-n 2, 4, 7`, six classes, plus `-m 1`). `EDIT_EXACT_OUT=0` turns it off, for
+      measuring.
+
+| output time, exact reads | DP | first exact start |
+|---|---:|---:|
+| E. coli `-n 4` | 22.5 ms | 3.4 ms |
+| E. coli `-n 7` | 38.1 ms | 4.3 ms |
+| chr21 `-n 4` | 31.5 ms | 9.9 ms |
+| chr21 `-n 7` | 86.6 ms | 50.4 ms (the reads' 1,253 non-exact other hits still need the DP) |
+
+  - Reads with changes keep the full DP cost: 24 ms at `-n 4` and 39 ms at `-n 7` for
+    2,000 E. coli m4 or i1d1 reads, against a search of 10–21 ms. This is the next thing to
+    speed up.
 
 ## Not done yet
 

@@ -3994,6 +3994,34 @@ std::size_t Sam_Requests(const std::vector<Sam_Candidate>& Candidates, unsigned 
 // widened by -n and the gaps); those with at most -n changes are kept, and of those whose
 // starts are within -n of each other on a strand (one locus) only the fewest changes, then
 // the leftmost. Then, in order of changes (the read's strand first on a tie), at most MaxHits.
+// --edit output: whether read W (packed as Pack_Read, L bases) matches the genome exactly
+// from G, 32 bases a word (Genome_Word). G + L + 64 must lie within the genome.
+inline bool Exact_At(const uint64_t* W, int L, long G) {
+    for (int i = 0; i < L; i += 32) {
+        const int n = std::min(32, L - i);
+        const uint64_t Mask = n == 32 ? ~0ULL : ~0ULL << (64 - 2 * n);
+        if ((Genome_Word(static_cast<unsigned long>(G + i)) ^ W[i / 32]) & Mask) return false;
+    }
+    return true;
+}
+
+// Packs base codes as Genome_Word does (first base in the top bits); false if any is not ACGT.
+inline bool Pack_Read(const std::string& R, uint64_t* W) {
+    for (std::size_t i = 0; i < R.size(); i += 32) {
+        uint64_t w = 0;
+        for (std::size_t j = i; j < std::min(R.size(), i + 32); j++) {
+            const unsigned char c = static_cast<unsigned char>(R[j]);
+            if (c > 3) return false;
+            w |= static_cast<uint64_t>(c) << (62 - 2 * (j - i));
+        }
+        W[i / 32] = w;
+    }
+    return true;
+}
+
+// --edit: EDIT_EXACT_OUT=0 aligns every candidate by DP (for measuring).
+bool Use_Edit_Exact_Out = !std::getenv("EDIT_EXACT_OUT") || std::atoi(std::getenv("EDIT_EXACT_OUT")) != 0;
+
 unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::string& Id, const std::string& Seq_Text,
                               const std::string& Qual, std::string_view Codes, const std::vector<Sam_Candidate>& Candidates,
                               unsigned MaxHits, const unsigned* Decoded, std::size_t Count) {
@@ -4014,7 +4042,9 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     static thread_local std::vector<std::pair<long, int>> Seen[2];  // windows aligned (centre, slack)
     Seen[0].clear();
     Seen[1].clear();
-    auto Try = [&](int Strand, long G, int Gap) {
+    uint64_t Packed[2][MAXTAG / 32 + 1];
+    const bool Packable[2] = {Use_Edit_Exact_Out && Pack_Read(Read[0], Packed[0]), Use_Edit_Exact_Out && Pack_Read(Read[1], Packed[1])};
+    auto Try = [&](int Strand, long G, int Gap, bool Exact) {
         const int Need = Edit_Limit + std::abs(Gap) + 1;
         for (const auto& W : Seen[Strand])
             if (G - Need >= W.first - W.second && G + Need <= W.first + W.second) return;
@@ -4022,19 +4052,32 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
         Seen[Strand].push_back({G, Slack});
         Aln A;
         A.Strand = Strand;
+        // A candidate the search found exact: its best alignment is the window's first exact
+        // start, which is the DP's choice too (no changes means no gaps, and ties go to the
+        // smallest end). None found (it should not happen): the DP.
+        if (Exact && Packable[Strand] && G - Slack >= 0 && G + Slack + L + 64 <= static_cast<long>(Text_Length))
+            for (long g = G - Slack; g <= G + Slack; g++)
+                if (Exact_At(Packed[Strand], L, g)) {
+                    A.Changes = 0;
+                    A.Start = g;
+                    A.Cigar.assign(1, bam_cigar_gen(L, BAM_CMATCH));
+                    A.MD = std::to_string(L);
+                    All.push_back(std::move(A));
+                    return;
+                }
         A.Changes = Edit_Align(Read[Strand].data(), L, G, Slack, Edit_Limit, A.Start, &A.Cigar, &A.MD);
         if (A.Changes <= Edit_Limit) All.push_back(std::move(A));
     };
     for (const Sam_Candidate& C : Candidates) {
         const SARange& h = *C.Hit;
         if (Hit_Has_Pos(h)) {
-            Try(C.Strand, static_cast<long>(h.Pos), h.Gap);
+            Try(C.Strand, static_cast<long>(h.Pos), h.Gap, h.Mismatches == 0 && h.Gap == 0);
             continue;
         }
         const unsigned long Last = h.Skip ? h.Start : h.End;
         for (unsigned long Row = h.Start; Row <= Last && Next < Count; Row++) {
             const long Sa = Decoded[Next++];
-            Try(C.Strand, C.Forward_Index ? Sa : static_cast<long>(Text_Length) - (L + h.Gap) - Sa, h.Gap);
+            Try(C.Strand, C.Forward_Index ? Sa : static_cast<long>(Text_Length) - (L + h.Gap) - Sa, h.Gap, h.Mismatches == 0 && h.Gap == 0);
         }
     }
     std::sort(All.begin(), All.end(), [](const Aln& a, const Aln& b) {
