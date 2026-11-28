@@ -510,6 +510,75 @@ These figures are from before the case limits. With them, at `-n 7`:
     up to `-n` changes before a later round finds a better locus. The stage-budget checks
     that would order them lost hits (see above).
 
+### Gap-free output by default (`--edit-best` for the best alignment)
+
+- **The rule:** a gap-0 candidate whose diagonal holds H ≤ (its own changes) mismatches is
+  reported on that diagonal as `150M`, with no window alignment (`Encode_Sam_Edit`).
+  - H ≤ own changes, so the record is never worse than the alignment the search found, and
+    it is within `-n`.
+  - A later candidate inside such a window is skipped when its own changes are no fewer
+    than H.
+  - The rest are aligned as before.
+- **`--edit-best`** restores the old output: each locus's best alignment, with gaps
+  leftmost. With it, output is byte-identical to 1a6e395.
+- **How records differ from `--edit-best`** (E. coli and chr21, `-n 4, 7`, `-m 0, 1`):
+  - Illumina-like reads, with and without 0.1% indels: 0.7–1.4% of records get a different
+    CIGAR or start with the same NM. The gap-free one is chosen where the best-alignment
+    output put an equally good alignment with gaps, or shifted its start.
+  - In all of those runs, one record had a higher NM (chr21, `-n 7`, all hits).
+  - Stratified classes: 0–41 records per 2,000-read set, all with the same NM.
+  - Verifier: bad = 0 and worse = 0 everywhere. Loci against Columba are the same as with
+    `--edit-best`.
+- **Output time** (per 20,000 reads): 37–51 ms → 29–41 ms under `-m 1`, and 7–17 ms less under
+  `-m 0`.
+
+### First hit = best hit (`-m` > 0)
+
+- **The problem:** a row check spends the whole budget left, so round C could report a hit
+  with up to `-n` changes. That hit counted toward MaxHits at once, and the read stopped
+  before a later round found a better locus (12–55 of 20,000 Illumina-like reads, and 6–42
+  per 12 stratified classes).
+- **The fix:** each program step carries its round (`Mm_Step::Round`: 0 up to
+  `OP_COUNT_EXACT`, then the count of its next `OP_END_STAGE`, set by
+  `Mm_Builder::Set_Rounds`).
+  - A hit with more changes than the rounds run so far waits in `Mm_Lane::Later`.
+  - `Mm_Run` adds it to the hit count once its round starts.
+  - It is still output.
+  - `EDIT_SETTLE=0` turns it off, for measuring.
+- **Result:** no read gets a worse first hit than its best (Illumina-like reads and all
+  stratified classes, `-n 4, 7`), and no read is lost.
+  - First-hit results match Columba `-a best` exactly: the same mapped reads, and each
+    read's best NM.
+- **Cost:** search under `-m 1` grows by 5–14 ms per 20,000 reads. The gap-free output saves
+  about as much.
+
+| 20,000 reads, ms (search + output) | `-m 1` before | gap-free | best hit | both (default) | Columba `-a best` |
+|---|---:|---:|---:|---:|---:|
+| E. coli, indels, `-n 4` | 42.6 + 37.5 | 41.7 + 29.5 | 47.3 + 36.6 | 47.3 + 29.8 | 249.6 |
+| E. coli, indels, `-n 7` | 52.0 + 46.3 | 61.3 + 41.3 | 63.1 + 50.7 | 62.2 + 37.7 | 313.2 |
+| E. coli, no indels, `-n 7` | 46.7 + 43.2 | 47.8 + 29.4 | 53.2 + 44.0 | 52.6 + 29.3 | 294.2 |
+| chr21, indels, `-n 4` | 62.7 + 41.3 | 65.0 + 34.2 | 73.5 + 43.4 | 73.4 + 35.9 | 603.5 |
+| chr21, indels, `-n 7` | 68.2 + 47.7 | 70.6 + 36.5 | 81.9 + 50.7 | 81.8 + 38.0 | 637.9 |
+| chr21, no indels, `-n 7` | 64.6 + 45.0 | 66.3 + 32.3 | 76.4 + 48.9 | 76.1 + 32.9 | 597.7 |
+
+- **Columba runs:** one core, `-I 97` / `-I 95` (the largest NM seen is 4 and 7).
+- **All hits** (`-m 0`, default output) against Columba `-a all -e K`:
+
+| 20,000 reads, ms | batmis1 `-m 0` | Columba `-a all` |
+|---|---:|---:|
+| E. coli, indels, `-n 4` | 136.5 | 323.2 |
+| E. coli, indels, `-n 7` | 257.9 | 666.6 |
+| chr21, indels, `-n 4` | 309.7 | 759.4 |
+| chr21, indels, `-n 7` | 1620.1 | 1667.5 |
+| chr21, no indels, `-n 7` | 1775.2 | 1732.6 |
+
+- **Loci, all hits:** the same as Columba's on E. coli. On chr21, 1–3 per run are missed:
+  - loci that touch genome N runs, which batmis1 drops;
+  - in one tandem repeat (period 3), both tools report equally good 4-change loci a few
+    bases apart but pick different ones, which `cmp_loci` counts as misses.
+  - These are the same with the 1a6e395 build.
+- **Mismatch mode:** search time is unchanged within noise.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.

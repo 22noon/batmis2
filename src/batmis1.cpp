@@ -220,6 +220,9 @@ bool Use_Edit_Caps = !std::getenv("EDIT_CAPS") || std::atoi(std::getenv("EDIT_CA
 // read's (Edit_Verify). On with a hit limit (-m > 0), where a partial count can lose the read;
 // off for all hits (-m 0), where output realigns anyway and it costs 1-8%. EDIT_FULL=0/1 forces it.
 bool Use_Edit_Full = std::getenv("EDIT_FULL") && std::atoi(std::getenv("EDIT_FULL")) != 0;
+// --edit with -m > 0: a hit counts toward MaxHits only once every round before its count has
+// run, so the first hits are the best (Mm_Step::Round; EDIT_SETTLE=0: off, for measuring).
+bool Edit_Settle = false;
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
@@ -1030,6 +1033,10 @@ struct Mm_Step {
                                   // case needing a mismatch there too (Same_Count; 0: none)
     unsigned char Records = 0;    // OP_SEARCH of a whole quarter: its size goes to that quarter's
                                   // count (Quarter_Id; 0: none)
+    unsigned char Round = 0;      // the count of the round the step is in: 0 up to OP_COUNT_EXACT,
+                                  // then its next OP_END_STAGE's (Mm_Builder::Set_Rounds). Every
+                                  // round before it has run, so a hit of at most this many changes
+                                  // is as good as any left (--edit, Edit_Verify)
 };
 // The half's quarters whose exact sizes Same_Count uses (Mm_Lane::Same_Count[Strand][Id + 1]).
 enum Quarter_Id : unsigned char { QUARTER_NONE, LQ_OUT, LQ_IN, RQ_OUT, RQ_IN };
@@ -1091,6 +1098,7 @@ class Mm_Builder {
         }
         Add({OP_END});
         Share_Walks();
+        Set_Rounds();
         // Same_Count stops a Super search on its quarter's size, which may leave longer
         // prefixes unsettled: no such search may serve others.
         for (const Mm_Step& S : P.Steps)
@@ -1112,6 +1120,19 @@ class Mm_Builder {
 
     static unsigned char U(int X) { return static_cast<unsigned char>(X); }
     void Add(const Mm_Step& S) { P.Steps.push_back(S); }
+    // Mm_Step::Round, from the end: each step takes its next OP_END_STAGE's count, and the
+    // steps up to OP_COUNT_EXACT (the exact hits') round 0.
+    void Set_Rounds() {
+        unsigned char Round = static_cast<unsigned char>(K);
+        for (std::size_t i = P.Steps.size(); i-- > 0;) {
+            if (P.Steps[i].Op == OP_END_STAGE) Round = static_cast<unsigned char>(P.Stages[P.Steps[i].Count].Mismatches);
+            P.Steps[i].Round = Round;
+        }
+        for (std::size_t i = 0; i < P.Steps.size(); i++) {
+            P.Steps[i].Round = 0;
+            if (P.Steps[i].Op == OP_COUNT_EXACT) break;
+        }
+    }
     // Marks the OP_SEARCH steps from step First on as seeds of half Side's cases
     // (Mm_Step::Half): each seed lies inside the half, and its case needs a mismatch there.
     void Mark_Half(std::size_t First, Mm_Part Side) {
@@ -1522,6 +1543,10 @@ struct Mm_Lane {
     unsigned long Exact_Count[2];        // the read's exact occurrences by strand, from OP_COUNT_EXACT (0: none)
     unsigned long Same_Hit;              // the size at which Same_Count dropped the last search (0: none)
     std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows with a hit (centre, slack) by strand
+    // --edit with -m (Edit_Settle): hits not yet counted toward MaxHits, by strand and changes,
+    // and the round up to which hits count (Mm_Step::Round).
+    unsigned Later[2][MAX_MISMATCH_SEARCH + 2];
+    unsigned char Released = 0;
     bool Edit_Decoded = false;                       // --edit: Cur's Pos is from Edit_Node's decode
     // --edit: the read's rest checks that failed, keyed by what Shift_Hamming depends on
     // (anchor diagonal, rest start, direction, strand), with the largest budget that failed.
@@ -2144,7 +2169,10 @@ inline void Edit_Verify(Mm_Lane& L) {
     // exact-read rules; a skipped window can only undercount them, which keeps them safe.
     ForwardResults& To = E == 0 && L.Out == &L.Res[RL_EXACT] ? *L.Out : L.Res[RL_HITS];
     To.hits.push_back(H);
-    To.hitCount++;
+    // With -m, a hit with more changes than the rounds run so far allow waits for its round
+    // before it counts toward MaxHits (Mm_Run): a later round may still find a better one.
+    if (Edit_Settle && E > L.Released) L.Later[L.Strand][E]++;
+    else To.hitCount++;
 }
 
 // --edit: a hit or a child node of an extension (Window: of a windowed one).
@@ -2765,6 +2793,14 @@ void Mm_Run(Mm_Lane& L, unsigned MaxHits) {
     for (;;) {
         const Mm_Step& P = L.Program[L.PC];
         Mm_Set_Strand(L, P.Strand);
+        if (Edit_Settle && P.Round > L.Released) {  // the rounds before P's have run: their hits count
+            for (int c = L.Released + 1; c <= P.Round; c++) {
+                if (L.Res) L.Res[RL_HITS].hitCount += L.Later[L.Strand][c];
+                if (L.Two_Strands && L.Other.Res) L.Other.Res[RL_HITS].hitCount += L.Later[1 - L.Strand][c];
+                L.Later[0][c] = L.Later[1][c] = 0;
+            }
+            L.Released = P.Round;
+        }
         int Offset;
         switch (P.Op) {
             case OP_SEARCH: {
@@ -3123,6 +3159,8 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
             L.Exact_Count[0] = L.Exact_Count[1] = 0;
             L.Edit_Seen[0].clear();
             L.Edit_Seen[1].clear();
+            std::memset(L.Later, 0, sizeof L.Later);
+            L.Released = 0;
             if (++L.Fail_Gen == 0) {  // wrapped: stale entries would look current
                 for (auto& F : L.Edit_Fails) F.Gen = 0;
                 L.Fail_Gen = 1;
@@ -3213,6 +3251,7 @@ std::vector<Mm_Step> Zig_Zag(const Mm_Step* P) {
                 Out.push_back(Step);
             }
             Out.push_back({OP_STOP_IF_MAXHITS, false, 0, 0, 0, 0, false, false});
+            Out.back().Round = Group.back().Round;
         }
         Group.clear();
     };
@@ -4970,6 +5009,7 @@ int main(int argc, char** argv) {
         // With a hit limit the search stops at its first hits: one counted from one side only
         // could be over -n and leave the read unmapped, so counts must be whole there.
         if (maxHits > 0 && !std::getenv("EDIT_FULL")) Use_Edit_Full = true;
+        Edit_Settle = maxHits > 0 && (!std::getenv("EDIT_SETTLE") || std::atoi(std::getenv("EDIT_SETTLE")) != 0);
     }
     Track_Pos = samFormat && !useRef && samplingOk;
     Text_Length = revfmi->textLength;
