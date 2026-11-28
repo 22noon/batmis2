@@ -4107,6 +4107,11 @@ int Edit_Align_LV(const uint64_t* W, int L, long G, int Slack, int K, long& Star
 // --edit: EDIT_LV_OUT=0 aligns candidates by the DP instead of Edit_Align_LV (for measuring).
 bool Use_Edit_LV_Out = !std::getenv("EDIT_LV_OUT") || std::atoi(std::getenv("EDIT_LV_OUT")) != 0;
 
+// --edit-best: every candidate's window is aligned for its best alignment; without it, a
+// gap-free candidate whose diagonal holds no more mismatches than its own changes is
+// reported on that diagonal as it is (Encode_Sam_Edit).
+bool Use_Edit_Best = false;
+
 // --edit: EDIT_EXACT_OUT=0 aligns every candidate by DP (for measuring).
 bool Use_Edit_Exact_Out = !std::getenv("EDIT_EXACT_OUT") || std::atoi(std::getenv("EDIT_EXACT_OUT")) != 0;
 
@@ -4132,14 +4137,47 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     Seen[1].clear();
     uint64_t Packed[2][MAXTAG / 32 + 1];
     const bool Packable[2] = {Pack_Read(Read[0], Packed[0]), Pack_Read(Read[1], Packed[1])};
-    auto Try = [&](int Strand, long G, int Gap, bool Exact) {
+    // Windows answered gap-free (centre, slack, changes): a later candidate inside one, whose
+    // own changes are no fewer, could only report as many.
+    struct Fast_Window {
+        long Centre;
+        int Slack, Changes;
+    };
+    static thread_local std::vector<Fast_Window> Fast[2];
+    Fast[0].clear();
+    Fast[1].clear();
+    static thread_local std::vector<char> Ops;
+    auto Try = [&](int Strand, long G, int Gap, bool Exact, int Own) {
         const int Need = Edit_Limit + std::abs(Gap) + 1;
         for (const auto& W : Seen[Strand])
             if (G - Need >= W.first - W.second && G + Need <= W.first + W.second) return;
         const int Slack = Need + Edit_Limit;
-        Seen[Strand].push_back({G, Slack});
+        for (const auto& W : Fast[Strand])
+            if (Own >= W.Changes && G - Need >= W.Centre - W.Slack && G + Need <= W.Centre + W.Slack) return;
         Aln A;
         A.Strand = Strand;
+        // Without --edit-best, a gap-free candidate whose diagonal has no more mismatches than
+        // its own changes is reported there as it is: an alignment within -n, no worse than
+        // the one the search found (Own is that one's count, or a lower bound of it).
+        if (!Exact && !Use_Edit_Best && Gap == 0 && Packable[Strand] && G >= 0 && G + L + 64 <= static_cast<long>(Text_Length)) {
+            const int H = static_cast<int>(Genome_Mismatches(static_cast<unsigned long>(G), 0, L, Packed[Strand]));
+            if (H <= Own && H <= Edit_Limit) {
+                Ops.assign(static_cast<std::size_t>(L), 'M');
+                for (int W = 0; W * 32 < L; W++)
+                    for (uint64_t Bits = Mismatch_Bits(Genome_Word(static_cast<unsigned long>(G) + W * 32), W, 0, std::min(L - W * 32, 32), Packed[Strand]); Bits;) {
+                        const int K = (__builtin_clzll(Bits) - 1) / 2;
+                        Ops[static_cast<std::size_t>(W * 32 + K)] = 'X';
+                        Bits &= ~(1ULL << (62 - 2 * K));
+                    }
+                A.Changes = H;
+                A.Start = G;
+                Ops_Cigar_MD(Ops, G, &A.Cigar, &A.MD);
+                All.push_back(std::move(A));
+                Fast[Strand].push_back({G, Slack, H});
+                return;
+            }
+        }
+        Seen[Strand].push_back({G, Slack});
         // A candidate the search found exact: its best alignment is the window's first exact
         // start, which is the DP's choice too (no changes means no gaps, and ties go to the
         // smallest end). None found (it should not happen): the DP.
@@ -4167,13 +4205,14 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     for (const Sam_Candidate& C : Candidates) {
         const SARange& h = *C.Hit;
         if (Hit_Has_Pos(h)) {
-            Try(C.Strand, static_cast<long>(h.Pos), h.Gap, h.Mismatches == 0 && h.Gap == 0);
+            Try(C.Strand, static_cast<long>(h.Pos), h.Gap, h.Mismatches == 0 && h.Gap == 0, h.Mismatches);
             continue;
         }
         const unsigned long Last = h.Skip ? h.Start : h.End;
         for (unsigned long Row = h.Start; Row <= Last && Next < Count; Row++) {
             const long Sa = Decoded[Next++];
-            Try(C.Strand, C.Forward_Index ? Sa : static_cast<long>(Text_Length) - (L + h.Gap) - Sa, h.Gap, h.Mismatches == 0 && h.Gap == 0);
+            Try(C.Strand, C.Forward_Index ? Sa : static_cast<long>(Text_Length) - (L + h.Gap) - Sa, h.Gap, h.Mismatches == 0 && h.Gap == 0,
+                h.Mismatches);
         }
     }
     std::sort(All.begin(), All.end(), [](const Aln& a, const Aln& b) {
@@ -4727,6 +4766,12 @@ void Usage(const char* prog) {
         "            sequences dropped. Needs the SA samples (.sa) even with --no-ref, which\n"
         "            then records positions at sampled rows of single-row paths\n"
         "  --forward-only  SAM/BAM: search the reads as given, not their reverse complements\n"
+        "  --edit    edit (Levenshtein) distance: -n is the total of substitutions, insertions\n"
+        "            and deletions; needs the reference and --sam/--bam (benchmark/edit_distance.md).\n"
+        "            A hit whose diagonal holds no more mismatches than its own changes is\n"
+        "            reported gap-free (pure mismatches), not realigned\n"
+        "  --edit-best  --edit: report each locus's best alignment instead (fewest changes,\n"
+        "            gaps leftmost), aligning every hit's window\n"
         "  --lookup  depth k of the start-of-search tables, 3-14 (default 6): 8*4^k bytes\n"
         "            per index; deeper is faster once there are more than about 4^k/3 reads\n"
         "            (see benchmark/lookup_table.md)\n"
@@ -4814,6 +4859,9 @@ int main(int argc, char** argv) {
             Use_Same = false;
         } else if (std::strcmp(argv[i], "--edit") == 0) {
             Use_Edit = true;
+        } else if (std::strcmp(argv[i], "--edit-best") == 0) {
+            Use_Edit = true;
+            Use_Edit_Best = true;
         } else if (std::strcmp(argv[i], "--no-mmap") == 0) {
             Use_Mmap = false;
         } else if (std::strcmp(argv[i], "--sam") == 0) {
