@@ -421,6 +421,65 @@ These figures are from before the case limits. With them, at `-n 7`:
     existing pruning already catches those paths.
   - The FM walk never takes an insertion next to a deletion (`Last_Op`).
 
+### Hits' own counts, and outputting any alignment within -n (measured; switch only)
+
+- **The question:** if output gave any alignment within `-n` instead of the best one (each
+  hit's own alignment, with no alignment step at output), how many records would differ?
+- **What measuring it found:** a hit's count was often not a whole-read count.
+  - The first step of a 2- or 3-change seed (`RL_SEED_2` to `RL_SEED_4`) hands its rows on
+    to the step that finishes the seed. A row check there finishes the hit, but it checks
+    only the step's own side. The part of the read past the seed is never looked at.
+  - So the hit's count is a lower bound: 925 of 2,228 checked hits on E. coli m4 `-n 7`, and
+    4,273 of 7,160 on chr21 e0 `-n 7`. Some of them are over the limit.
+  - Output is still exact, because it aligns every window whole (Columba comparisons, the
+    verifier). The search only hands output some windows that turn out empty.
+- **The fix, `EDIT_FULL=1` (off by default):** such a row, once its side passes, is aligned
+  whole in its window (`Edit_Align_LV`) and gets that count.
+  - No hit's count is below its locus's best any more (E. coli and chr21, `-n 4, 7`, e0, m4,
+    i1d1, d2).
+  - Hits fall to about the records' number (chr21 e0 `-n 7`: 7,160 → 3,245).
+  - Same records:
+    - Columba, 240 runs: exact except the chr21 d2 N-stretch locus at `-n 6` and `-n 7`, which
+      is missed with it off too;
+    - verifier: bad = 0, including the sparse index;
+    - mismatch mode, 6 suites: bad = 0;
+    - `make test` passes.
+  - It is slower: the search gains more than output loses (best of 3, search + output).
+  - Remembering windows that aligned with nothing within `-n`, to skip later rows inside
+    them, saved at most 6 ms (chr21 e0 `-n 7`), so it was dropped.
+
+| | -n | off | `EDIT_FULL=1` |
+|---|---|---:|---:|
+| E. coli m4 | 4 | 16.9 ms | 18.5 ms |
+| E. coli m4 | 7 | 29.7 ms | 32.3 ms |
+| E. coli i1d1 | 7 | 28.9 ms | 30.1 ms |
+| chr21 e0 | 7 | 179.3 ms | 188.9 ms |
+| chr21 m4 | 7 | 85.2 ms | 89.3 ms |
+| chr21 i1d1 | 7 | 118.0 ms | 121.5 ms |
+| chr21 d2 | 7 | 124.8 ms | 125.6 ms |
+
+- **How often a hit's own alignment would not be its locus's best**, with whole-read counts:
+  - E. coli: never.
+  - chr21 `-n 4`: 0–38 hits.
+  - chr21 `-n 7`: 7–106 hits out of 2,584–3,245 (at most 13 of 2,000 reads), 1 to 4 changes
+    more, all in repeats.
+  - The placement of equal-count alignments would also differ; the furthest-reach output
+    already differs from the DP's placement in up to 9% of reads.
+- **Pure-mismatch hits** (s1, one substitution):
+  - none uses the DP: exact hits take the first exact start, all others the furthest-reach
+    run;
+  - the gap-free alignment is what output gives for 3,197 of 3,332 on chr21 `-n 7` and all
+    but 2–4 on E. coli;
+  - for 6 of them (chr21 `-n 7`) an alignment with an indel has fewer changes;
+  - the run costs about 1 µs a hit, 1.3–4.3 ms per 2,000 reads.
+  - Skipping it while keeping the best alignment would need a proof that nothing in the
+    window has fewer changes, which costs about as much.
+- **The "any alignment" option itself is not built.** It would need:
+  - `EDIT_FULL=1`;
+  - `Shift_Hamming` recording its operations into the hit.
+  - It would save at most output's alignment time, about 10% of the run, from which the
+    1–8% above comes off.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.

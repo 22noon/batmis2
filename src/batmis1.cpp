@@ -216,6 +216,9 @@ bool Use_Edit_Same = !std::getenv("EDIT_SAME") || std::atoi(std::getenv("EDIT_SA
 bool Use_Edit_Fails = !std::getenv("EDIT_FAILS") || std::atoi(std::getenv("EDIT_FAILS")) != 0;
 // --edit: a windowed extension's row check keeps its case's window counts (EDIT_CAPS=0: off, for measuring).
 bool Use_Edit_Caps = !std::getenv("EDIT_CAPS") || std::atoi(std::getenv("EDIT_CAPS")) != 0;
+// --edit: a row a hand-on step finishes is aligned whole, so every hit's count is its whole
+// read's (Edit_Verify). Off by default: output realigns anyway, and it costs 1-8% (EDIT_FULL=1: on).
+bool Use_Edit_Full = std::getenv("EDIT_FULL") && std::atoi(std::getenv("EDIT_FULL")) != 0;
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
@@ -2045,6 +2048,9 @@ Mm_Lane::Edit_Fail& Edit_Fail_Slot(Mm_Lane& L, unsigned long Key, unsigned Sig) 
     return L.Edit_Fails[i];
 }
 
+int Edit_Align_LV(const uint64_t* W, int L, long G, int Slack, int K, long& Start, std::vector<uint32_t>* Cigar,
+                  std::string* MD);
+
 inline void Edit_Verify(Mm_Lane& L) {
     const SARange& T = L.Cur;
     const int Len = static_cast<int>(L.All.size());
@@ -2114,6 +2120,15 @@ inline void Edit_Verify(Mm_Lane& L) {
             }
         }
         E = T.Mismatches + R;
+        // A step that hands its rows on (the 2- and 3-change seeds' first step, RL_SEED_2 up)
+        // has checked only its own side: the rest of the read, past the seed, is the next
+        // step's. The row is finished here with that partial count (a lower bound; output
+        // aligns the window whole). Use_Edit_Full aligns it whole here for the true count.
+        if (E <= Edit_Limit && Use_Edit_Full && L.Out >= &L.Res[RL_SEED_2] && L.Out < &L.Res[RL_LISTS]) {
+            long Start;
+            E = Edit_Align_LV(L.Packed, Len, Guess, Slack, Edit_Limit, Start, nullptr, nullptr);
+            if (E == -2) E = Edit_Align(L.All.data(), Len, Guess, Slack, Edit_Limit, Start);
+        }
     }
     if (E > Edit_Limit) return;
     L.Edit_Seen[L.Strand].push_back({Guess, Slack});
@@ -4072,6 +4087,7 @@ int Edit_Align_LV(const uint64_t* W, int L, long G, int Slack, int K, long& Star
         Ops.clear();
         int k = Done;
         Start = Lo + Dmin + k;
+        if (!Cigar && !MD) return e;
         for (int l = e; l > 0; l--) {
             const unsigned char f = From[l][k];
             const int Prev = f == 2 ? k - 1 : f == 3 ? k + 1 : k;
