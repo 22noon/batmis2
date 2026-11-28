@@ -684,9 +684,53 @@ These figures are from before the case limits. With them, at `-n 7`:
   - At `-n 4`, bowtie2 maps 116–173 more reads because its cost limit (32) admits 5
     mismatches (30). The budgets differ, not the scores.
 - **Time:** search is unchanged, and output gains 5–16 ms per 20,000 reads.
-- **Not built: scoring at alignment time.**
-  - It would close the last 0.03–2% of records, and WFA would keep it near LV's speed.
-  - The cost-aware tie-break (b) already reaches all but ≤ 16 records.
+- **Then built: scoring at alignment time, now `--score`'s default (`EDIT_WFA=0` keeps the CIGAR
+  scoring above).**
+  - **The aligner, `Edit_Align_WFA`:** furthest reach with affine gaps (the wavefront
+    algorithm), in `Edit_Align_LV`'s window and band.
+    - For each cost s and diagonal it keeps the lowest read position reached in three states:
+      M (after a match or substitution), I (inside an insertion), D (inside a deletion).
+    - Matches are taken 32 bases a word, walking from the read's end with both ends free.
+    - The traceback goes through `Ops_Cigar_MD`.
+  - **Each candidate:**
+    1. `Edit_Align_LV` first: a locus needs an alignment within `-n` changes, as without
+       `--score`.
+    2. Its cost is an upper bound. If it equals the least any alignment with that many changes
+       can cost (`Score_Least`: all substitutions, or one gap and the rest as cheap as they
+       come), it is the cheapest.
+    3. Otherwise WFA looks for a cheaper alignment up to that cost minus 1.
+  - **Speed-ups, each checked:**
+    - match-state points no further on their diagonal than a cheaper cost reached are dropped.
+      This is exact: the cheaper point completes at no more cost, because its alignment either
+      crosses the same row on that diagonal or leaves it, which pays for a gap there too. AS
+      is unchanged on every set;
+    - costs no state reaches are skipped;
+    - the LV bound above. Running WFA on every candidate, 31,306 of 52,222 calls on chr21 `-n 7`
+      all hits found nothing within the budget and ran all 57 costs. The bound removes them,
+      and AS is unchanged on every set.
+  - **Result against the Gotoh reference:**
+    - every record has the window's cheapest alignment, except 1 record in a chr21 tandem
+      repeat whose cheaper alignment starts just outside its window, at the neighbouring
+      locus;
+    - AS equals the recounted cost everywhere;
+    - records and loci are the same as without `--score`.
+  - **Against bowtie2, chr21 `-n 7`:** best AS is equal on 18,989 and 18,995 reads; batmis1 is
+    better on 4–5, bowtie2 on 1 (the first-hit read below).
+  - **First hit** still stops by edits: 1 chr21 read per run gets a first hit costing more than
+    its cheapest all-hits record.
+
+| output ms, 20,000 reads | edit | `--score`, CIGAR (`EDIT_WFA=0`) | `--score` (WFA) |
+|---|---:|---:|---:|
+| E. coli, indels, `-n 4`, `-m 1` | 29.3 | 34.6 | 53.2 |
+| E. coli, indels, `-n 7`, `-m 1` | 31.3 | 40.1 | 73.7 |
+| E. coli, indels, `-n 7`, `-m 0` | 39.0 | 49.1 | 92.6 |
+| chr21, indels, `-n 4`, `-m 1` | 35.9 | 42.2 | 63.9 |
+| chr21, indels, `-n 7`, `-m 1` | 38.1 | 49.1 | 90.5 |
+| chr21, indels, `-n 7`, `-m 0` | 188.3 | 204.0 | 357.9 |
+| chr21, no indels, `-n 7`, `-m 0` | 203.6 | 221.8 | 424.2 |
+
+  - Search time does not change. A first-hit run costs about 25–50 ms more per 20,000 reads, so
+    on chr21 `-n 7` the total goes from about 130 to 180 ms.
 
 ## Not done yet
 
