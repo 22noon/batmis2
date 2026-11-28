@@ -241,6 +241,46 @@ How we got here, on E. coli exact reads:
   - A failing copy is checked 2.9 times on average (up to 624), by different cases,
     prefixes and program steps.
 
+### By how repetitive the read is (chr21, 150 bp)
+
+- **Score:** the exact occurrences, on both strands, of the read's most repeated eighth (~19 bp,
+  the smallest `-n 7` seed).
+- **Reads:** chr21 e0, m4 and i1d1 pooled (6,000), binned by score.
+- **Timing:** each bin timed whole, best of 3, one core. Columba is run with `-m edit -a all`.
+
+| score | reads | `-n 4` batmis1 | Columba | ratio | `-n 7` batmis1 | Columba | ratio | share of batmis1's `-n 7` time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 (unique) | 4,366 | 0.081 | 0.128 | 0.63 | 0.264 | 0.211 | 1.25 | 21% |
+| 2–10 | 985 | 0.035 | 0.040 | 0.88 | 0.189 | 0.079 | 2.4 | 15% |
+| 11–100 | 328 | 0.020 | 0.016 | 1.26 | 0.226 | 0.053 | 4.3 | 18% |
+| 101–1,000 | 228 | 0.029 | 0.015 | 2.0 | 0.390 | 0.067 | 5.9 | 31% |
+| > 1,000 | 93 | 0.010 | 0.006 | 1.6 | 0.200 | 0.037 | 5.4 | 16% |
+| all | 6,000 | 0.175 | 0.200 | 0.87 | 1.28 | 0.45 | 2.9 | |
+
+- **Cumulative ratios at `-n 7`:** score ≤ 1 gives 1.26, ≤ 10 gives 1.55, ≤ 100 gives 1.98, and
+  ≤ 1,000 gives 2.6.
+- **At `-n 4`,** batmis1 is faster than Columba for every cumulative set.
+- **At `-n 7`,** the loss rises with repetitiveness. The 27% of reads with a repeated eighth take
+  79% of batmis1's time, at 2.4–5.9× Columba. Even unique reads are 1.25× Columba, so no
+  threshold gives parity on chr21.
+- **E. coli as a control.** It has 5,792 reads with score 1, 182 with 2–10 and 26 with 11–100.
+  - At `-n 7`, the unique reads are 1.04× Columba, 2–10 is 1.5× and 11–100 is 2.1×.
+  - At `-n 4`, the unique reads are 0.98× Columba.
+
+### Checking rows in change order (tried, not kept)
+
+- **The program is stratified:** rounds C = 2..K resume the chains deferred at count C and add
+  round C's new seed families. But a row check searches the rest with the whole `-n` budget.
+- **What was tried:** checking with the step's stage budget instead (C less the path's changes).
+  - It **loses hits**: up to 431 loci per class at `-n 2..7`. A path that narrows in round C
+    is checked once, and when that fails it is never put on the chain that round C + 1
+    resumes. The whole-rest check replaces the chain's later rounds.
+  - Making it complete would mean re-checking each failed row at every larger budget. For a
+    repeat copy that fails at every budget, those costs add up to far more than one
+    full-budget check.
+  - The incomplete version saved only 8% on chr21 `-n 7`: 89% of the compare calls are in
+    stages 6 and 7 anyway.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
