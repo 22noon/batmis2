@@ -214,6 +214,8 @@ int Edit_Limit = 0;
 bool Use_Edit_Same = !std::getenv("EDIT_SAME") || std::atoi(std::getenv("EDIT_SAME")) != 0;
 // --edit: the read's failed rest checks are remembered (EDIT_FAILS=0 turns it off, for measuring).
 bool Use_Edit_Fails = !std::getenv("EDIT_FAILS") || std::atoi(std::getenv("EDIT_FAILS")) != 0;
+// --edit: a windowed extension's row check keeps its case's window counts (EDIT_CAPS=0: off, for measuring).
+bool Use_Edit_Caps = !std::getenv("EDIT_CAPS") || std::atoi(std::getenv("EDIT_CAPS")) != 0;
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
@@ -1514,6 +1516,7 @@ struct Mm_Lane {
     // Open addressing; Gen marks the read, so a new read clears it by Fail_Gen++.
     struct Edit_Fail {
         unsigned long Key;
+        unsigned Sig;  // the case limits' signature (0: none)
         unsigned Gen;
         int B;
     };
@@ -1952,6 +1955,20 @@ struct Shift_Search {
     bool Right;
     long S0;
     int Reach[2 * MAX_MISMATCH_SEARCH + 3][MAX_MISMATCH_SEARCH + 2];  // [diagonal][changes]: furthest x (walk order)
+    // The case's limits (Edit_Caps): inside the windowed segment [Seg_Lo, Seg_Hi), the
+    // changes up to x in walk order are at most the room left in the windows that start at
+    // or before x; positions outside the windows there take none. Past the segment only B.
+    // The limit grows along the walk, and the search takes each change as late as it can,
+    // so it never rejects an alignment that keeps the limits.
+    int NW = 0, Seg_Lo = 0, Seg_Hi = 0, WLo[3], WHi[3], WRoom[3];
+
+    int Cap(int X) const {
+        if (X < Seg_Lo || X >= Seg_Hi) return INT_MAX;
+        int C = 0;
+        for (int w = 0; w < NW; w++)
+            if (Right ? WLo[w] <= X : X < WHi[w]) C += WRoom[w];
+        return C;
+    }
 
     void Search(long S, int I, int Used) {
         const int X = Right ? First_Mismatch(static_cast<unsigned long>(S), I, L, true, Packed)
@@ -1961,6 +1978,7 @@ struct Shift_Search {
             return;
         }
         if (Used + 1 >= Best) return;
+        if (NW >= 0 && Used + 1 > Cap(X)) return;  // every move here is a change charged to X
         int& R = Reach[S - S0 + MAX_MISMATCH_SEARCH + 1][Used];
         const int Far = Right ? X : -X;
         if (Far <= R) return;
@@ -1977,8 +1995,22 @@ struct Shift_Search {
     }
 };
 
-int Shift_Hamming(const uint64_t* Packed, int L, long S, int I, bool Right, int B) {
+// The case limits of a windowed extension's check (Shift_Search::Cap): its windows'
+// room left after the path's changes, for those reaching into the rest. NW = -1: none.
+struct Edit_Caps {
+    int NW = -1, Seg_Lo = 0, Seg_Hi = 0, WLo[3], WHi[3], WRoom[3];
+};
+
+int Shift_Hamming(const uint64_t* Packed, int L, long S, int I, bool Right, int B, const Edit_Caps& C) {
     static thread_local Shift_Search Q;
+    Q.NW = C.NW;
+    Q.Seg_Lo = C.Seg_Lo;
+    Q.Seg_Hi = C.Seg_Hi;
+    for (int w = 0; w < C.NW; w++) {
+        Q.WLo[w] = C.WLo[w];
+        Q.WHi[w] = C.WHi[w];
+        Q.WRoom[w] = C.WRoom[w];
+    }
     Q.Packed = Packed;
     Q.L = L;
     Q.Right = Right;
@@ -1991,17 +2023,17 @@ int Shift_Hamming(const uint64_t* Packed, int L, long S, int I, bool Right, int 
 }
 
 // The read's failed-check slot for Key (Edit_Fails): its entry, or the empty one it goes in.
-Mm_Lane::Edit_Fail& Edit_Fail_Slot(Mm_Lane& L, unsigned long Key) {
+Mm_Lane::Edit_Fail& Edit_Fail_Slot(Mm_Lane& L, unsigned long Key, unsigned Sig) {
     if (2 * (L.Fail_N + 1) > L.Edit_Fails.size()) {  // grow to keep it at most half full
-        std::vector<Mm_Lane::Edit_Fail> Old(std::max<size_t>(256, 2 * L.Edit_Fails.size()), Mm_Lane::Edit_Fail{0, 0, 0});
+        std::vector<Mm_Lane::Edit_Fail> Old(std::max<size_t>(256, 2 * L.Edit_Fails.size()), Mm_Lane::Edit_Fail{0, 0, 0, 0});
         Old.swap(L.Edit_Fails);
         L.Fail_N = 0;
         for (const auto& F : Old)
-            if (F.Gen == L.Fail_Gen) { Edit_Fail_Slot(L, F.Key) = F; L.Fail_N++; }
+            if (F.Gen == L.Fail_Gen) { Edit_Fail_Slot(L, F.Key, F.Sig) = F; L.Fail_N++; }
     }
     const size_t Mask = L.Edit_Fails.size() - 1;
-    size_t i = (Key * 0x9E3779B97F4A7C15ULL) >> 20 & Mask;
-    while (L.Edit_Fails[i].Gen == L.Fail_Gen && L.Edit_Fails[i].Key != Key) i = (i + 1) & Mask;
+    size_t i = ((Key ^ Sig * 0xC2B2AE3D27D4EB4FULL) * 0x9E3779B97F4A7C15ULL) >> 20 & Mask;
+    while (L.Edit_Fails[i].Gen == L.Fail_Gen && (L.Edit_Fails[i].Key != Key || L.Edit_Fails[i].Sig != Sig)) i = (i + 1) & Mask;
     return L.Edit_Fails[i];
 }
 
@@ -2032,21 +2064,42 @@ inline void Edit_Verify(Mm_Lane& L) {
         const bool Ended = L.Right ? I >= Len : I < 0;
         int R = 0;
         if (!Ended) {
-            // The check depends only on (S, I, direction, strand) and B: one that failed
-            // with at least this budget fails again, whatever path reached it.
+            // A windowed extension's case limits the rest's changes inside its segment: its
+            // windows' counts, less the path's changes there. Past the segment, the case's later
+            // steps (and their chains) allow up to -n.
+            Edit_Caps C;
+            unsigned Sig = 0;
+            if (Use_Edit_Caps && L.Task == TASK_WINDOW) {
+                C.NW = 0;
+                C.Seg_Lo = L.Offset;
+                C.Seg_Hi = L.Offset + Tag_Len;
+                Sig = 1u << 31 | static_cast<unsigned>(L.PC) << 12;
+                for (int w = 0; w < L.W.N; w++) {
+                    if (L.Right ? L.W.Hi[w] <= I : L.W.Lo[w] > I) continue;  // all walked
+                    const int Room = std::max(0, L.W.Need[w] - Window_Count(T, L.W, w));
+                    C.WLo[C.NW] = L.W.Lo[w];
+                    C.WHi[C.NW] = L.W.Hi[w];
+                    C.WRoom[C.NW] = Room;
+                    Sig |= static_cast<unsigned>(std::min(Room, 7)) << (3 * w);
+                    C.NW++;
+                }
+                Sig |= static_cast<unsigned>(C.NW) << 9;
+            }
+            // The check depends only on (S, I, direction, strand), the limits and B: one that
+            // failed with at least this budget fails again, whatever path reached it.
             Mm_Lane::Edit_Fail* F = nullptr;
             if (Use_Edit_Fails) {
                 const unsigned long Key = static_cast<unsigned long>(S) << 15 | static_cast<unsigned long>(I) << 2 |
                                           static_cast<unsigned long>(L.Strand) << 1 | (L.Right ? 1 : 0);
-                F = &Edit_Fail_Slot(L, Key);
+                F = &Edit_Fail_Slot(L, Key, Sig);
                 if (F->Gen == L.Fail_Gen) {
                     if (F->B >= B) return;
                 } else {
-                    *F = {Key, L.Fail_Gen, -1};
+                    *F = {Key, Sig, L.Fail_Gen, -1};
                     L.Fail_N++;
                 }
             }
-            R = Shift_Hamming(L.Packed, Len, S, I, L.Right, B);
+            R = Shift_Hamming(L.Packed, Len, S, I, L.Right, B, C);
             if (R > B) {
                 if (F) F->B = B;
                 return;

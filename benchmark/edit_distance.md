@@ -135,6 +135,23 @@ insertions and deletions each cost 1, in any mix.
     for rows located elsewhere with gaps (whose `Pos` may be the other end's diagonal).
 - **Windows with a hit** (per read and strand) skip later checks inside them. Output
   aligns that window to its best anyway.
+- **The case's limits in the check (`Edit_Caps`):** a check during a windowed extension
+  keeps that case's window counts, as the FM walk does (and as Columba's search schemes do).
+  - Inside the step's segment, the changes up to read position x, in walk order, are at
+    most the room the windows starting at or before x have left after the path's changes.
+    Positions outside the windows take none. Past the segment, the case's later steps and
+    their chains allow up to −n, so the flat budget stays there.
+  - **Why cumulative, not per window:** the search takes each match as far as it can, so it
+    places a change at the latest position it can go. A per-window cap could then reject an
+    alignment whose change slid into the next window. A cumulative cap only grows along the
+    walk, so a later placement never breaks it.
+  - Deletions are charged at the mismatch they are found at. In left walks that is one
+    position later in walk order than the canonical charge, so the cap there is the same
+    or looser.
+  - The fail cache keys a capped check by its step and its windows' room as well.
+  - This took chr21 `-n 7` from 0.53 to 0.23 s on exact reads, from 0.28 to 0.12 s on m4,
+    and from 0.39 to 0.16 s on i1d1. E. coli is unchanged. `EDIT_CAPS=0` turns it off, for
+    measuring.
 - **Failed checks** are remembered per read by exactly what the check depends on: the
   anchor diagonal, where the rest starts, the direction, the strand and the budget
   (`Edit_Fails`). A later check with the same key and no more budget is skipped.
@@ -188,35 +205,41 @@ and `make test` passes.
 
 ## Speed
 
-Search and output time in seconds, one core, 2,000 reads of 150 bp per class. The indexes
-store every SA row; on an E. coli index that samples every 8th row, the times are within
-10%.
+Search and output time in seconds, one core, 2,000 reads of 150 bp per class, one run each
+(this run's machine was about 20% slower than earlier ones, mismatch mode included). The
+indexes store every SA row; on an E. coli index that samples every 8th row, the times are
+within 10%.
 
 | genome | -n | class | batmis1 `--edit` | batmis1 mismatches | Columba edit |
 |---|---|---|---:|---:|---:|
-| E. coli | 2 | e0 | 0.020 | 0.008 | 0.030 |
-| | 2 | i1d1 | 0.020 | 0.007 | 0.024 |
-| | 2 | m4 | 0.008 | 0.006 | 0.018 |
-| | 2 | random | 0.005 | 0.005 | 0.009 |
-| | 4 | e0 | 0.035 | 0.011 | 0.041 |
-| | 4 | i1d1 | 0.035 | 0.012 | 0.036 |
-| | 4 | m4 | 0.034 | 0.011 | 0.029 |
-| | 4 | random | 0.008 | 0.008 | 0.011 |
-| | 5 | e0 | 0.043 | 0.013 | 0.046 |
-| | 5 | m4 | 0.043 | 0.014 | 0.035 |
-| | 7 | e0 | 0.064 | 0.020 | 0.071 |
-| | 7 | i1d1 | 0.063 | 0.023 | 0.058 |
-| | 7 | m4 | 0.062 | 0.023 | 0.050 |
-| | 7 | random | 0.014 | 0.014 | 0.017 |
-| chr21 | 2 | e0 | 0.027 | 0.012 | 0.062 |
-| | 2 | m4 | 0.010 | 0.009 | 0.032 |
-| | 4 | e0 | 0.070 | 0.022 | 0.079 |
-| | 4 | i1d1 | 0.056 | 0.020 | 0.068 |
-| | 4 | m4 | 0.049 | 0.017 | 0.054 |
-| | 7 | e0 | 0.52 | 0.060 | 0.17 |
-| | 7 | i1d1 | 0.38 | 0.051 | 0.15 |
-| | 7 | m4 | 0.27 | 0.047 | 0.12 |
-| | 7 | random | 0.018 | 0.018 | 0.030 |
+| E. coli | 2 | e0 | 0.025 | 0.010 | 0.034 |
+| | 2 | i1d1 | 0.027 | 0.009 | 0.027 |
+| | 2 | m4 | 0.009 | 0.008 | 0.017 |
+| | 2 | random | 0.007 | 0.007 | 0.012 |
+| | 4 | e0 | 0.043 | 0.014 | 0.056 |
+| | 4 | i1d1 | 0.042 | 0.015 | 0.040 |
+| | 4 | m4 | 0.046 | 0.014 | 0.033 |
+| | 4 | random | 0.011 | 0.010 | 0.013 |
+| | 5 | e0 | 0.056 | 0.018 | 0.062 |
+| | 5 | i1d1 | 0.052 | 0.019 | 0.049 |
+| | 5 | m4 | 0.052 | 0.018 | 0.040 |
+| | 7 | e0 | 0.074 | 0.025 | 0.074 |
+| | 7 | i1d1 | 0.072 | 0.030 | 0.067 |
+| | 7 | m4 | 0.075 | 0.028 | 0.056 |
+| | 7 | random | 0.018 | 0.020 | 0.017 |
+| chr21 | 2 | e0 | 0.032 | 0.015 | 0.066 |
+| | 2 | i1d1 | 0.031 | 0.012 | 0.055 |
+| | 2 | m4 | 0.012 | 0.011 | 0.036 |
+| | 4 | e0 | 0.078 | 0.029 | 0.084 |
+| | 4 | i1d1 | 0.060 | 0.026 | 0.081 |
+| | 4 | m4 | 0.054 | 0.020 | 0.062 |
+| | 5 | e0 | 0.102 | 0.035 | 0.102 |
+| | 5 | i1d1 | 0.082 | 0.032 | 0.089 |
+| | 5 | m4 | 0.071 | 0.026 | 0.074 |
+| | 7 | e0 | 0.284 | 0.070 | 0.184 |
+| | 7 | i1d1 | 0.195 | 0.064 | 0.167 |
+| | 7 | m4 | 0.149 | 0.051 | 0.134 |
+| | 7 | random | 0.021 | 0.023 | 0.032 |
 
 How we got here, on E. coli exact reads:
 
@@ -232,8 +255,9 @@ How we got here, on E. coli exact reads:
 
 - On chr21 at `-n 7` the same change took exact reads from 2.0 s to 0.59 s. Of that,
   1.5 s to 1.1 s came from the dominance rule; the plain search was exponential.
-- The failed-check cache then took chr21 `-n 7` exact reads from 0.56 s to 0.52 s.
-- **What is left on chr21 at `-n 7`:** checks at repeat copies that fail, 85% of the time
+- The failed-check cache then took chr21 `-n 7` exact reads from 0.56 s to 0.52 s, and the
+  case limits in the check from 0.53 s to 0.23 s (timed together, best of 3).
+- **Before the case limits, chr21 at `-n 7` spent its time on** checks at repeat copies that fail, 85% of the time
   in `Shift_Hamming` and `First_Mismatch`.
   - 135 checks per read, 89% failing, against 1.6 per read on E. coli.
   - 70% of failing checks start with 6 or 7 of the 7 changes left, at copies that agree
@@ -257,10 +281,23 @@ How we got here, on E. coli exact reads:
 | > 1,000 | 93 | 0.010 | 0.006 | 1.6 | 0.200 | 0.037 | 5.4 | 16% |
 | all | 6,000 | 0.175 | 0.200 | 0.87 | 1.28 | 0.45 | 2.9 | |
 
+These figures are from before the case limits. With them, at `-n 7`:
+
+| score | batmis1 | Columba | ratio |
+|---|---:|---:|---:|
+| 1 (unique) | 0.182 | 0.225 | 0.81 |
+| 2–10 | 0.099 | 0.085 | 1.16 |
+| 11–100 | 0.100 | 0.056 | 1.77 |
+| 101–1,000 | 0.165 | 0.072 | 2.3 |
+| > 1,000 | 0.059 | 0.040 | 1.47 |
+| all | 0.625 | 0.485 | 1.29 |
+
+- **Cumulative ratios with the limits:** score ≤ 10 gives 0.90, ≤ 100 gives 1.06, and ≤ 1,000 gives 1.30.
+
 - **Cumulative ratios at `-n 7`:** score ≤ 1 gives 1.26, ≤ 10 gives 1.55, ≤ 100 gives 1.98, and
   ≤ 1,000 gives 2.6.
 - **At `-n 4`,** batmis1 is faster than Columba for every cumulative set.
-- **At `-n 7`,** the loss rises with repetitiveness. The 27% of reads with a repeated eighth take
+- **At `-n 7` (before the limits),** the loss rises with repetitiveness. The 27% of reads with a repeated eighth take
   79% of batmis1's time, at 2.4–5.9× Columba. Even unique reads are 1.25× Columba, so no
   threshold gives parity on chr21.
 - **E. coli as a control.** It has 5,792 reads with score 1, 182 with 2–10 and 26 with 11–100.
@@ -284,7 +321,7 @@ How we got here, on E. coli exact reads:
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
-- **chr21 at `-n 7`:** 2.3–3.1× Columba. Ideas:
+- **chr21 at `-n 7`:** 1.1–1.5× Columba, all of it in reads with repeated seeds. Ideas:
   - remembering failures per locus, which needs a whole-read check on a first failure;
   - a cheap lower bound (e.g. q-gram counts) before the search;
   - a row limit chosen per genome (by its repeat content), since a limit by the budget
