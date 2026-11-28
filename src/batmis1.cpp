@@ -4175,6 +4175,25 @@ bool Use_Edit_LV_Out = !std::getenv("EDIT_LV_OUT") || std::atoi(std::getenv("EDI
 // reported on that diagonal as it is (Encode_Sam_Edit).
 bool Use_Edit_Best = false;
 
+// --score A,O,E: affine costs for ranking --edit's alignments (a mismatch A, a gap of length g
+// O + g E; AS:i is minus the cost). The search and its loci are unchanged: each reported
+// alignment is scored from its CIGAR (Score_Cost), loci fold and rank by cost.
+bool Use_Score = false;
+int Score_A = 6, Score_O = 5, Score_E = 3;
+
+// --score: the cost of an alignment from its BAM CIGAR and its changes (NM).
+int Score_Cost(const std::vector<uint32_t>& Cigar, int Changes) {
+    int Cost = 0, Gap = 0;
+    for (uint32_t c : Cigar) {
+        const int Op = bam_cigar_op(c), Len = static_cast<int>(bam_cigar_oplen(c));
+        if (Op == BAM_CINS || Op == BAM_CDEL) {
+            Cost += Score_O + Score_E * Len;
+            Gap += Len;
+        }
+    }
+    return Cost + Score_A * (Changes - Gap);
+}
+
 // --edit: EDIT_EXACT_OUT=0 aligns every candidate by DP (for measuring).
 bool Use_Edit_Exact_Out = !std::getenv("EDIT_EXACT_OUT") || std::atoi(std::getenv("EDIT_EXACT_OUT")) != 0;
 
@@ -4182,7 +4201,7 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
                               const std::string& Qual, std::string_view Codes, const std::vector<Sam_Candidate>& Candidates,
                               unsigned MaxHits, const unsigned* Decoded, std::size_t Count) {
     struct Aln {
-        int Strand, Changes;
+        int Strand, Changes, Cost = 0;  // Cost: --score's, of this alignment (Score_Cost)
         long Start;
         std::vector<uint32_t> Cigar;
         std::string MD;
@@ -4235,6 +4254,17 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
                 A.Changes = H;
                 A.Start = G;
                 Ops_Cigar_MD(Ops, G, &A.Cigar, &A.MD);
+                // --score: a gapped alignment costs at least O + E, so past that the window's
+                // fewest-change alignment may be cheaper; keep the cheaper one.
+                if (Use_Score && Score_A * H > Score_O + Score_E && Use_Edit_LV_Out) {
+                    Aln B;
+                    B.Strand = Strand;
+                    const int C = Edit_Align_LV(Packed[Strand], L, G, Slack, Edit_Limit, B.Start, &B.Cigar, &B.MD);
+                    if (C >= 0 && C <= Edit_Limit && Score_Cost(B.Cigar, C) < Score_Cost(A.Cigar, H)) {
+                        B.Changes = C;
+                        A = std::move(B);
+                    }
+                }
                 All.push_back(std::move(A));
                 Fast[Strand].push_back({G, Slack, H});
                 return;
@@ -4281,12 +4311,18 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     std::sort(All.begin(), All.end(), [](const Aln& a, const Aln& b) {
         return a.Strand != b.Strand ? a.Strand < b.Strand : a.Start != b.Start ? a.Start < b.Start : a.Changes < b.Changes;
     });
+    if (Use_Score)
+        for (Aln& A : All) A.Cost = Score_Cost(A.Cigar, A.Changes);
+    // The order records rank in: fewest changes, or with --score lowest cost (then fewest changes).
+    auto Better = [](const Aln* a, const Aln* b) {
+        return Use_Score ? (a->Cost != b->Cost ? a->Cost < b->Cost : a->Changes < b->Changes) : a->Changes < b->Changes;
+    };
     std::vector<const Aln*> Kept;  // one per locus
     for (std::size_t i = 0; i < All.size();) {
         std::size_t j = i;
         const Aln* Best = &All[i];
         while (j < All.size() && All[j].Strand == All[i].Strand && All[j].Start - All[i].Start <= Edit_Limit) {
-            if (All[j].Changes < Best->Changes) Best = &All[j];
+            if (Better(&All[j], Best)) Best = &All[j];
             j++;
         }
         Kept.push_back(Best);
@@ -4297,8 +4333,9 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
         for (const Aln* A : Kept) Top = std::min(Top, A->Changes);
         Kept.erase(std::remove_if(Kept.begin(), Kept.end(), [&](const Aln* A) { return A->Changes > Top + Edit_Strata; }), Kept.end());
     }
-    std::stable_sort(Kept.begin(), Kept.end(), [](const Aln* a, const Aln* b) {
-        return a->Changes != b->Changes ? a->Changes < b->Changes : a->Strand < b->Strand;
+    std::stable_sort(Kept.begin(), Kept.end(), [&](const Aln* a, const Aln* b) {
+        if (Better(a, b) || Better(b, a)) return Better(a, b);
+        return a->Strand < b->Strand;
     });
     struct Record {
         int Tid;
@@ -4333,8 +4370,9 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     for (std::size_t k = 0; k < Records.size(); k++) {
         const Record& R = Records[k];
         const uint16_t Flag = (R.A->Strand ? BAM_FREVERSE : 0) | (k ? BAM_FSECONDARY : 0);
+        const int32_t Score = -R.A->Cost;
         E.Mapped_Edit(Name, Flag, R.Tid, R.Pos, Seq[R.A->Strand], Qual_Of[R.A->Strand], R.A->Cigar, R.A->Changes, R.A->MD,
-                      static_cast<int>(Records.size()));
+                      static_cast<int>(Records.size()), Use_Score ? &Score : nullptr);
     }
     return Records.size();
 }
@@ -4840,6 +4878,9 @@ void Usage(const char* prog) {
         "            reported gap-free (pure mismatches), not realigned\n"
         "  --edit-best  --edit: report each locus's best alignment instead (fewest changes,\n"
         "            gaps leftmost), aligning every hit's window\n"
+        "  --score A,O,E  --edit: rank alignments by affine cost, a mismatch A and a gap of\n"
+        "            length g O + g*E (bowtie2 end-to-end: 6,5,3), and write AS:i (minus the\n"
+        "            cost). Each reported alignment is scored from its CIGAR; loci and -n as before\n"
         "  --strata x  --edit: only hits with at most the read's fewest changes plus x\n"
         "            (the search stops past them; default: every hit within -n)\n"
         "  --lookup  depth k of the start-of-search tables, 3-14 (default 6): 8*4^k bytes\n"
@@ -4893,6 +4934,12 @@ int main(int argc, char** argv) {
             genomePrefix = argv[++i];
         } else if (std::strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             outputFile = argv[++i];
+        } else if (std::strcmp(argv[i], "--score") == 0 && i + 1 < argc) {
+            if (std::sscanf(argv[++i], "%d,%d,%d", &Score_A, &Score_O, &Score_E) != 3 || Score_A < 0 || Score_O < 0 || Score_E < 0) {
+                std::fprintf(stderr, "--score needs A,O,E (e.g. 6,5,3)\n");
+                return 1;
+            }
+            Use_Edit = Use_Score = true;
         } else if (std::strcmp(argv[i], "--strata") == 0 && i + 1 < argc) {
             Edit_Strata = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "-m") == 0 && i + 1 < argc) {

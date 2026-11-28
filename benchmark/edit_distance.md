@@ -633,6 +633,61 @@ These figures are from before the case limits. With them, at `-n 7`:
 - **Noise:** Columba's all-hits times here are higher than in the run above (E. coli
   `-n 4`: 424 against 323 ms), so compare within a table.
 
+### Affine gap scores (`--score A,O,E`): scoring the CIGAR, measured against scoring at alignment time
+
+- **What it is:** an option for a more standard indel treatment. A mismatch costs A, a gap of
+  length g costs O + g·E (bowtie2 end-to-end: 6,5,3). `AS:i` is minus the cost.
+- **What does not change:** Levenshtein mapping stays as it is:
+  - `-n` still bounds the edits a locus may need;
+  - the search, the loci, the partition schemes, and `--strata` (in edits).
+- **Three ways to assign the score**, measured by a scratch tool (`score_study.cpp`, a semi-global
+  Gotoh per record in a ±(K + 8) window) on the Illumina-like reads:
+  - **(a)** recount the reported CIGAR (M/X/I/D runs);
+  - **(b)** the cheapest of the fewest-edit alignments, which is what a cost-aware tie-break in the
+    aligner could reach;
+  - **(c)** the true cheapest alignment, which is what scoring at alignment time (Gotoh, or its
+    furthest-reach form WFA) would give.
+
+| records whose cost is above (c) | (a), gap-free default | (a), `--edit-best` | (b) |
+|---|---:|---:|---:|
+| first hit, E. coli and chr21, `-n 4` and `-n 7` | 5–37 of ~19,000 | 136–209 | 0–1 |
+| all hits, E. coli | 35–88 of ~21,000 | 166–240 | 0–13 |
+| all hits, chr21 | 73–637 of 24,000–33,000 | 276–1,083 | 0–16 |
+
+- **Why (a) misses:**
+  - mostly +2 or +4: an insertion and a deletion a few bases apart, where the same number of
+    mismatches is cheaper;
+  - +1: a 2-base gap at a read end (cost 11) against 2 mismatches (12).
+- **Gap-free helps:** the gap-free default is closer to (c) than `--edit-best`, because it
+  prefers mismatches.
+- **Ranking:** no read's top locus changes when loci are ranked by (c) instead of by edits.
+- **Beyond `-n`:** (c) needs more than `-n` edits in at most 8 records per run.
+- **Built: (a) with one refinement.**
+  - A gap-free candidate with H mismatches, where A·H > O + E (a gap could be cheaper), also gets
+    the window's fewest-edit alignment, and the cheaper of the two is kept.
+  - Loci fold and rank by cost (then edits).
+  - Code: about 40 lines (`Score_Cost`, `Encode_Sam_Edit`, and the AS tag in `sam_writer.hpp`).
+- **Checks:**
+  - AS equals the recounted cost for every record;
+  - without `--score`, output is byte-identical to 670b05e (`-m 0`, `-m 1`, `--strata`,
+    `--edit-best`);
+  - first hit's cost equals the cheapest all-hits record's, except 1 chr21 read per run. The
+    `-m` gate still counts edits; a cost gate, with LB(R) = min(R·A, O + R·E), was not built.
+- **Against bowtie2 end-to-end** (`--mp 6,6 --rdg 5,3 --rfg 5,3 --np 1 --gbar 1 --very-sensitive`,
+  `--score-min C,-8K`), chr21, best AS per read on reads both map:
+
+| | equal | batmis1 better | bowtie2 better |
+|---|---:|---:|---:|
+| `-n 7`, with indels | 18,956 | 2 | 36 |
+| `-n 7`, without indels | 18,992 | 4 | 4 |
+
+  - At `-n 4`, bowtie2 maps 116–173 more reads because its cost limit (32) admits 5
+    mismatches (30). The budgets differ, not the scores.
+- **Time:** search is unchanged, and output gains 5–16 ms per 20,000 reads.
+- **Not built: scoring at alignment time.**
+  - It would close the last 0.03–2% of records, and WFA would keep it near LV's speed.
+  - The cost-aware tie-break (b) already reaches all but ≤ 16 records.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
