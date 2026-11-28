@@ -716,8 +716,32 @@ These figures are from before the case limits. With them, at `-n 7`:
     - records and loci are the same as without `--score`.
   - **Against bowtie2, chr21 `-n 7`:** best AS is equal on 18,989 and 18,995 reads; batmis1 is
     better on 4–5, bowtie2 on 1 (the first-hit read below).
-  - **First hit** still stops by edits: 1 chr21 read per run gets a first hit costing more than
+  - **First hit then stopped by edits:** 1 chr21 read per run got a first hit costing more than
     its cheapest all-hits record.
+- **Stop by cost (`-m` > 0 with `--score`; `EDIT_COST_STOP=0` stops by edits, as before):**
+  - **The bound:** at round R every alignment with fewer than R changes has been found, and one
+    with R or more costs at least `Score_Least(R)`, that is min(R·A, O + E + (R − 1)·min(A, E)).
+  - **The gate:** a hit counts toward `-m` once its cost is no more than that.
+    - `Mm_Lane::Later` is keyed by cost.
+    - `Edit_Verify` hits use their window's cheapest cost (`Edit_Window_Cost`: LV, then WFA
+      bounded by its cost).
+    - Range hits (`Edit_Push`, `Edit_Tag_End`, via `Edit_Count`) use their path's cost, which is
+      at least the locus's cheapest, so safe.
+  - **Result:** no first hit costs more than its read's cheapest all-hits record, on the
+    Illumina-like reads (12–55 per run with no gate) and all 12 stratified classes. No read is
+    lost.
+  - **Cost:** first-hit search takes 1.7–2.5× longer per 20,000 reads, for example chr21 `-n 7`
+    69 → 175 ms and E. coli `-n 7` 48 → 110 ms.
+    - It is inherent to 6,5,3, where an extra gap base costs only 3.
+    - A 2-mismatch hit (12) must wait for round 2 to finish, since a 2-base gap costs 11. A
+      3-mismatch hit (18) waits for round 5.
+    - With edits it could stop one round sooner.
+- **No DP in the scoring path:**
+  - The cost always comes from the furthest-reach aligners: `Edit_Align_LV`, then `Edit_Align_WFA`.
+  - The edit DP (`Edit_Align`) is only the fallback where they cannot run: near the genome's ends,
+    a band over 128 diagonals, or `-n` above 7. There the fewest-edit alignment is scored from its
+    CIGAR.
+  - It ran 0 times out of 20,000–87,000 alignments per run on the Illumina-like reads.
 
 | output ms, 20,000 reads | edit | `--score`, CIGAR (`EDIT_WFA=0`) | `--score` (WFA) |
 |---|---:|---:|---:|

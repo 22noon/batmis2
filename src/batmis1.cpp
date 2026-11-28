@@ -226,6 +226,36 @@ bool Edit_Settle = false;
 // --edit --strata x: report only hits with at most the read's best changes plus x; the search
 // stops at the first round past that (Mm_Run). -1: every hit within -n.
 int Edit_Strata = -1;
+// --score A,O,E: affine costs for ranking --edit's alignments (a mismatch A, a gap of length g
+// O + g E; AS:i is minus the cost). The search and its loci are unchanged; each locus is
+// aligned for its cheapest alignment (Edit_Align_WFA, bounded by the fewest-change one's cost),
+// and loci fold and rank by cost. EDIT_WFA=0 scores the fewest-change alignment instead.
+bool Use_Score = false;
+// --score with -m: hits count once no unfound alignment can cost less (EDIT_COST_STOP=0: once
+// none can have fewer changes, as without --score; for measuring).
+bool Use_Cost_Stop = !std::getenv("EDIT_COST_STOP") || std::atoi(std::getenv("EDIT_COST_STOP")) != 0;
+int Score_A = 6, Score_O = 5, Score_E = 3;
+
+// --score: the cost of an alignment from its BAM CIGAR and its changes (NM).
+int Score_Cost(const std::vector<uint32_t>& Cigar, int Changes) {
+    int Cost = 0, Gap = 0;
+    for (uint32_t c : Cigar) {
+        const int Op = bam_cigar_op(c), Len = static_cast<int>(bam_cigar_oplen(c));
+        if (Op == BAM_CINS || Op == BAM_CDEL) {
+            Cost += Score_O + Score_E * Len;
+            Gap += Len;
+        }
+    }
+    return Cost + Score_A * (Changes - Gap);
+}
+
+// --score: the least cost of an alignment with at least E changes: all substitutions, or one
+// gap holding one change and the rest each as cheap as they come.
+int Score_Least(int E) {
+    if (E <= 0) return 0;
+    return std::min(E * Score_A, Score_O + Score_E + (E - 1) * std::min(Score_A, Score_E));
+}
+
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
 unsigned long Edit_Rows = std::getenv("EDIT_ROWS") ? std::strtoul(std::getenv("EDIT_ROWS"), nullptr, 10) : 8;
 // Without the reference, but with the SA samples loaded (SAM/BAM output): a single-row
@@ -1548,8 +1578,9 @@ struct Mm_Lane {
     std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows with a hit (centre, slack) by strand
     // --edit with -m (Edit_Settle): hits not yet counted toward MaxHits, by strand and changes,
     // and the round up to which hits count (Mm_Step::Round).
-    unsigned Later[2][MAX_MISMATCH_SEARCH + 2];
-    unsigned char Released = 0;
+    unsigned Later[2][256];      // by key: changes, or with --score the cost
+    int Released = 0;            // keys up to this count
+    unsigned char Released_Round = 0;
     bool Edit_Decoded = false;                       // --edit: Cur's Pos is from Edit_Node's decode
     // --edit: the read's rest checks that failed, keyed by what Shift_Hamming depends on
     // (anchor diagonal, rest start, direction, strand), with the largest budget that failed.
@@ -2080,6 +2111,30 @@ Mm_Lane::Edit_Fail& Edit_Fail_Slot(Mm_Lane& L, unsigned long Key, unsigned Sig) 
 int Edit_Align_LV(const uint64_t* W, int L, long G, int Slack, int K, long& Start, std::vector<uint32_t>* Cigar,
                   std::string* MD);
 
+int Edit_Window_Cost(const uint64_t* W, const char* Read, int L, long G, int Slack);
+
+// --score with -m: the cost of a range hit's own path (its recorded changes; adjacent
+// insertions, or deletions charged to one read base, are one gap), at least its locus's
+// cheapest.
+int Path_Cost(const SARange& T) {
+    int Cost = 0, Prev_Kind = -1, Prev_Pos = -2;
+    for (int m = 0; m < T.Mismatches && m < MAX_MISMATCHES_BOUND; m++) {
+        const int Kind = (T.Edit_Type >> (2 * m)) & 3, Pos = T.Mismatch_Pos[m];
+        if (Kind == EDIT_SUB) Cost += Score_A;
+        else if (Kind == Prev_Kind && (Kind == EDIT_INS ? std::abs(Pos - Prev_Pos) == 1 : Pos == Prev_Pos)) Cost += Score_E;
+        else Cost += Score_O + Score_E;
+        Prev_Kind = Kind, Prev_Pos = Pos;
+    }
+    return Cost;
+}
+
+// --edit with -m: counts a final hit of Rows rows, now or once its key's rounds have run.
+inline void Edit_Count(Mm_Lane& L, ForwardResults& To, const SARange& T, unsigned long Rows) {
+    const int Key = Use_Score && Use_Cost_Stop ? Path_Cost(T) : T.Mismatches;
+    if (Edit_Settle && &To == &L.Res[RL_HITS] && Key > L.Released) L.Later[L.Strand][std::min(Key, 255)] += Rows;
+    else To.hitCount += Rows;
+}
+
 inline void Edit_Verify(Mm_Lane& L) {
     const SARange& T = L.Cur;
     const int Len = static_cast<int>(L.All.size());
@@ -2174,7 +2229,10 @@ inline void Edit_Verify(Mm_Lane& L) {
     To.hits.push_back(H);
     // With -m, a hit with more changes than the rounds run so far allow waits for its round
     // before it counts toward MaxHits (Mm_Run): a later round may still find a better one.
-    if (Edit_Settle && E > L.Released) L.Later[L.Strand][E]++;
+    // With --score the key is the window's cheapest cost (Edit_Window_Cost): an alignment with
+    // R or more changes costs at least Score_Least(R).
+    const int Key = Edit_Settle && Use_Score && Use_Cost_Stop ? Edit_Window_Cost(L.Packed, L.All.data(), Len, Guess, Slack) : E;
+    if (Edit_Settle && Key > L.Released) L.Later[L.Strand][std::min(Key, 255)]++;
     else To.hitCount++;
 }
 
@@ -2191,7 +2249,7 @@ inline bool Edit_Push(Mm_Lane& L, SARange& T, bool Window, bool Consumed) {
     if (Consumed && T.Level == Len) {
         if (Window ? !Windows_Hold(T, L.W, L.Offset, L.Offset + Len) : T.Mismatches != L.Count) return false;
         L.Out->hits.push_back(T);
-        L.Out->hitCount += T.Skip ? 1 : T.End - T.Start + 1;
+        Edit_Count(L, *L.Out, T, T.Skip ? 1 : T.End - T.Start + 1);
         return L.TaskMaxHits && L.Out->hitCount >= L.TaskMaxHits;
     }
     if (Consumed) T.Level++;
@@ -2209,7 +2267,7 @@ inline bool Edit_Tag_End(Mm_Lane& L, SARange Range, bool Window) {
         SARange H = Range;
         H.Level = Len;
         L.Out->hits.push_back(H);
-        L.Out->hitCount += H.Skip ? 1 : H.End - H.Start + 1;
+        Edit_Count(L, *L.Out, H, H.Skip ? 1 : H.End - H.Start + 1);
         if (L.TaskMaxHits && L.Out->hitCount >= L.TaskMaxHits) return true;
     }
     if (Range.Last_Op == 1) return false;  // a deletion next to an insertion: one substitution
@@ -2810,20 +2868,24 @@ void Mm_Run(Mm_Lane& L, unsigned MaxHits) {
     for (;;) {
         const Mm_Step& P = L.Program[L.PC];
         Mm_Set_Strand(L, P.Strand);
-        if ((Edit_Settle || Edit_Strata >= 0) && P.Round > L.Released) {  // the rounds before P's have run
-            if (Edit_Settle)  // their hits count
-                for (int c = L.Released + 1; c <= P.Round; c++) {
+        if ((Edit_Settle || Edit_Strata >= 0) && P.Round > L.Released_Round) {  // the rounds before P's have run
+            if (Edit_Settle) {  // the hits no unfound alignment can beat count: keys up to the least an
+                                // alignment with P.Round changes has (its changes, or its cost)
+                const int To_Key = std::min(Use_Score && Use_Cost_Stop ? Score_Least(P.Round) : static_cast<int>(P.Round), 255);
+                for (int c = L.Released + 1; c <= To_Key; c++) {
                     if (L.Res) L.Res[RL_HITS].hitCount += L.Later[L.Strand][c];
                     if (L.Two_Strands && L.Other.Res) L.Other.Res[RL_HITS].hitCount += L.Later[1 - L.Strand][c];
                     L.Later[0][c] = L.Later[1][c] = 0;
                 }
+                L.Released = std::max(L.Released, To_Key);
+            }
             // --strata x: every alignment with fewer changes than this round has been found, so
             // once the round is past the best hit's changes plus x, nothing left is reported.
             if (Edit_Strata >= 0 && P.Round > Edit_Best_Found(L) + Edit_Strata) {
                 L.Done_Read = true;
                 return;
             }
-            L.Released = P.Round;
+            L.Released_Round = P.Round;
         }
         int Offset;
         switch (P.Op) {
@@ -3185,6 +3247,7 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
             L.Edit_Seen[1].clear();
             std::memset(L.Later, 0, sizeof L.Later);
             L.Released = 0;
+            L.Released_Round = 0;
             if (++L.Fail_Gen == 0) {  // wrapped: stale entries would look current
                 for (auto& F : L.Edit_Fails) F.Gen = 0;
                 L.Fail_Gen = 1;
@@ -4167,32 +4230,6 @@ int Edit_Align_LV(const uint64_t* W, int L, long G, int Slack, int K, long& Star
     return K + 1;
 }
 
-// --score A,O,E: affine costs for ranking --edit's alignments (a mismatch A, a gap of length g
-// O + g E; AS:i is minus the cost). The search and its loci are unchanged; each locus is
-// aligned for its cheapest alignment (Edit_Align_WFA, bounded by the fewest-change one's cost),
-// and loci fold and rank by cost. EDIT_WFA=0 scores the fewest-change alignment instead.
-bool Use_Score = false;
-int Score_A = 6, Score_O = 5, Score_E = 3;
-
-// --score: the cost of an alignment from its BAM CIGAR and its changes (NM).
-int Score_Cost(const std::vector<uint32_t>& Cigar, int Changes) {
-    int Cost = 0, Gap = 0;
-    for (uint32_t c : Cigar) {
-        const int Op = bam_cigar_op(c), Len = static_cast<int>(bam_cigar_oplen(c));
-        if (Op == BAM_CINS || Op == BAM_CDEL) {
-            Cost += Score_O + Score_E * Len;
-            Gap += Len;
-        }
-    }
-    return Cost + Score_A * (Changes - Gap);
-}
-
-// --score: the least cost of an alignment with at least E changes: all substitutions, or one
-// gap holding one change and the rest each as cheap as they come.
-int Score_Least(int E) {
-    if (E <= 0) return 0;
-    return std::min(E * Score_A, Score_O + Score_E + (E - 1) * std::min(Score_A, Score_E));
-}
 
 bool Use_Edit_WFA = !std::getenv("EDIT_WFA") || std::atoi(std::getenv("EDIT_WFA")) != 0;
 bool Use_WFA_Prune = !std::getenv("EDIT_WFA_PRUNE") || std::atoi(std::getenv("EDIT_WFA_PRUNE")) != 0;
@@ -4318,6 +4355,26 @@ int Edit_Align_WFA(const uint64_t* W, int L, long G, int Slack, int K, int Cap, 
 
 // --score: EDIT_WFA=0 scores the fewest-change alignment instead of the cheapest (for measuring).
 // EDIT_WFA_PRUNE=0 keeps dominated match-state points (Edit_Align_WFA), for measuring.
+
+// --score with -m: the cheapest cost in a hit's window (as Encode_Sam_Edit finds it): the
+// fewest-change alignment's, or a cheaper one by Edit_Align_WFA; 255 when none is within -n.
+int Edit_Window_Cost(const uint64_t* W, const char* Read, int L, long G, int Slack) {
+    long Start;
+    static thread_local std::vector<uint32_t> Cigar;
+    Cigar.clear();
+    int C = Edit_Align_LV(W, L, G, Slack, Edit_Limit, Start, &Cigar, nullptr);
+    if (C == -2) {
+        Cigar.clear();
+        C = Edit_Align(Read, L, G, Slack, Edit_Limit, Start, &Cigar, nullptr);
+    }
+    if (C > Edit_Limit) return 255;
+    int Cost = Score_Cost(Cigar, C), Edits;
+    if (Use_Edit_WFA && Cost > Score_Least(C)) {
+        const int Cheaper = Edit_Align_WFA(W, L, G, Slack, Edit_Limit, Cost - 1, Start, Edits, nullptr, nullptr);
+        if (Cheaper >= 0) Cost = Cheaper;
+    }
+    return std::min(Cost, 255);
+}
 
 // --edit: EDIT_LV_OUT=0 aligns candidates by the DP instead of Edit_Align_LV (for measuring).
 bool Use_Edit_LV_Out = !std::getenv("EDIT_LV_OUT") || std::atoi(std::getenv("EDIT_LV_OUT")) != 0;
