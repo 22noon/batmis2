@@ -226,15 +226,35 @@ bool Edit_Settle = false;
 // --edit --strata x: report only hits with at most the read's best changes plus x; the search
 // stops at the first round past that (Mm_Run). -1: every hit within -n.
 int Edit_Strata = -1;
-// --score A,O,E: affine costs for ranking --edit's alignments (a mismatch A, a gap of length g
-// O + g E; AS:i is minus the cost). The search and its loci are unchanged; each locus is
+// --score [scheme]: affine scores for ranking --edit's alignments, in an aligner's terms: a
+// match M, a mismatch -B, a gap of length g -(O + g E). The read is aligned whole, so that
+// score is M L less a cost: a mismatch A = B + M, an insertion O + g EI (EI = E + M: its bases
+// lose their matches), a deletion O + g ED (ED = E); AS:i is M L - cost (Score_Scheme). The
+// search and its loci are unchanged; each locus is
 // aligned for its cheapest alignment (Edit_Align_WFA, bounded by the fewest-change one's cost),
 // and loci fold and rank by cost. EDIT_WFA=0 scores the fewest-change alignment instead.
 bool Use_Score = false;
 // --score with -m: hits count once no unfound alignment can cost less (EDIT_COST_STOP=0: once
 // none can have fewer changes, as without --score; for measuring).
 bool Use_Cost_Stop = !std::getenv("EDIT_COST_STOP") || std::atoi(std::getenv("EDIT_COST_STOP")) != 0;
-int Score_A = 6, Score_O = 5, Score_E = 3;
+int Score_A = 5, Score_O = 6, Score_EI = 2, Score_ED = 1, Score_M = 1;  // BWA-MEM's 1,4,6,1
+
+// --score: sets the costs from a scheme: bwa-mem (match 1, mismatch 4, gap 6 + g), bowtie2
+// end-to-end (0, 6, 5 + 3g), bwa-aln (0, 3, 11 + 4g), minimap2 short reads (2, 8, 12 + 2g; its
+// second gap cost 32 + g is never the lower within -n 7), or M,B,O,E, or A,O,E (no match score).
+bool Score_Scheme(const char* S) {
+    int M = 0, B = 0, O = 0, E = 0;
+    if (std::strcmp(S, "bwa-mem") == 0) M = 1, B = 4, O = 6, E = 1;
+    else if (std::strcmp(S, "bowtie2") == 0) M = 0, B = 6, O = 5, E = 3;
+    else if (std::strcmp(S, "bwa-aln") == 0) M = 0, B = 3, O = 11, E = 4;
+    else if (std::strcmp(S, "minimap2") == 0) M = 2, B = 8, O = 12, E = 2;
+    else if (std::sscanf(S, "%d,%d,%d,%d", &M, &B, &O, &E) == 4) {
+    } else if (std::sscanf(S, "%d,%d,%d", &B, &O, &E) == 3) M = 0;
+    else return false;
+    if (M < 0 || B < 0 || O < 0 || E < 1 || B + M < 1) return false;
+    Score_M = M, Score_A = B + M, Score_O = O, Score_EI = E + M, Score_ED = E;
+    return true;
+}
 
 // --score: the cost of an alignment from its BAM CIGAR and its changes (NM).
 int Score_Cost(const std::vector<uint32_t>& Cigar, int Changes) {
@@ -242,7 +262,7 @@ int Score_Cost(const std::vector<uint32_t>& Cigar, int Changes) {
     for (uint32_t c : Cigar) {
         const int Op = bam_cigar_op(c), Len = static_cast<int>(bam_cigar_oplen(c));
         if (Op == BAM_CINS || Op == BAM_CDEL) {
-            Cost += Score_O + Score_E * Len;
+            Cost += Score_O + (Op == BAM_CINS ? Score_EI : Score_ED) * Len;
             Gap += Len;
         }
     }
@@ -253,7 +273,8 @@ int Score_Cost(const std::vector<uint32_t>& Cigar, int Changes) {
 // gap holding one change and the rest each as cheap as they come.
 int Score_Least(int E) {
     if (E <= 0) return 0;
-    return std::min(E * Score_A, Score_O + Score_E + (E - 1) * std::min(Score_A, Score_E));
+    const int Ext = std::min(Score_EI, Score_ED);
+    return std::min(E * Score_A, Score_O + Ext + (E - 1) * std::min(Score_A, Ext));
 }
 
 // --edit: ranges of at most this many rows are checked row by row (Edit_Node).
@@ -2120,9 +2141,10 @@ int Path_Cost(const SARange& T) {
     int Cost = 0, Prev_Kind = -1, Prev_Pos = -2;
     for (int m = 0; m < T.Mismatches && m < MAX_MISMATCHES_BOUND; m++) {
         const int Kind = (T.Edit_Type >> (2 * m)) & 3, Pos = T.Mismatch_Pos[m];
+        const int Ext = Kind == EDIT_INS ? Score_EI : Score_ED;
         if (Kind == EDIT_SUB) Cost += Score_A;
-        else if (Kind == Prev_Kind && (Kind == EDIT_INS ? std::abs(Pos - Prev_Pos) == 1 : Pos == Prev_Pos)) Cost += Score_E;
-        else Cost += Score_O + Score_E;
+        else if (Kind == Prev_Kind && (Kind == EDIT_INS ? std::abs(Pos - Prev_Pos) == 1 : Pos == Prev_Pos)) Cost += Ext;
+        else Cost += Score_O + Ext;
         Prev_Kind = Kind, Prev_Pos = Pos;
     }
     return Cost;
@@ -4235,7 +4257,7 @@ bool Use_Edit_WFA = !std::getenv("EDIT_WFA") || std::atoi(std::getenv("EDIT_WFA"
 bool Use_WFA_Prune = !std::getenv("EDIT_WFA_PRUNE") || std::atoi(std::getenv("EDIT_WFA_PRUNE")) != 0;
 
 // --score output: the cheapest alignment (a mismatch Score_A, a gap of length g Score_O + g
-// Score_E) of read W (Pack_Read, L bases) in Edit_Align_LV's window and band, by furthest
+// Score_EI for an insertion, Score_ED for a deletion) of read W (Pack_Read, L bases) in Edit_Align_LV's window and band, by furthest
 // reach with affine gaps (the wavefront algorithm, WFA): for each cost s and diagonal t, the
 // lowest read position reached walking from the read's end, in three states (M: after a match
 // or substitution, I: inside an insertion, D: inside a deletion), matches taken 32 bases a word.
@@ -4252,7 +4274,7 @@ int Edit_Align_WFA(const uint64_t* W, int L, long G, int Slack, int K, int Cap, 
     const long Lo = G - Slack;
     const int Dmin = -K, Dmax = 2 * Slack + K, NB = Dmax - Dmin + 1;
     constexpr int MAX_BAND = 128;
-    if (Score_A < 1 || Score_E < 1 || NB > MAX_BAND || Lo + Dmin < 0 || Lo + Dmax + L + 64 > static_cast<long>(Text_Length) || Cap > 255) return -2;
+    if (Score_A < 1 || Score_EI < 1 || Score_ED < 1 || NB > MAX_BAND || Lo + Dmin < 0 || Lo + Dmax + L + 64 > static_cast<long>(Text_Length) || Cap > 255) return -2;
     constexpr int None = INT_MAX;
     // Per cost: each state's position per diagonal, and for M its position before the slide
     // and where it came from (1 substitution, 2 insertion, 3 deletion; 0 the read's end);
@@ -4261,7 +4283,7 @@ int Edit_Align_WFA(const uint64_t* W, int L, long G, int Slack, int K, int Cap, 
     static thread_local unsigned char Mf[256][MAX_BAND], If[256][MAX_BAND], Df[256][MAX_BAND];
     static thread_local bool Live[256], Live_M[256], Live_I[256], Live_D[256];
     auto Slide = [&](int t, int p) { return p > 0 ? First_Mismatch(static_cast<unsigned long>(Lo + t), 0, p, false, W) + 1 : 0; };
-    const int OE = Score_O + Score_E;
+    const int OEI = Score_O + Score_EI, OED = Score_O + Score_ED, EI = Score_EI, ED = Score_ED;
     // A match-state point no further on its diagonal than one a cheaper cost already reached is
     // dropped: that one completes at no more cost (its alignment either crosses the same row on
     // this diagonal, or leaves it in between, which costs a gap there too).
@@ -4272,8 +4294,8 @@ int Edit_Align_WFA(const uint64_t* W, int L, long G, int Slack, int K, int Cap, 
         int Done = -1;
         // A cost no source reaches (with 6,5,3: 1-5, 7, 9, 10) has no wavefront.
         const bool From_M = (s >= Score_A && Live_M[s - Score_A]) || s == 0;
-        const bool From_Open = s >= OE && Live_M[s - OE];
-        const bool From_I = s >= Score_E && Live_I[s - Score_E], From_D = s >= Score_E && Live_D[s - Score_E];
+        const bool From_Open = (s >= OEI && Live_M[s - OEI]) || (s >= OED && Live_M[s - OED]);
+        const bool From_I = s >= EI && Live_I[s - EI], From_D = s >= ED && Live_D[s - ED];
         if (!From_M && !From_Open && !From_I && !From_D) {
             Live[s] = Live_M[s] = Live_I[s] = Live_D[s] = false;
             continue;
@@ -4283,16 +4305,14 @@ int Edit_Align_WFA(const uint64_t* W, int L, long G, int Slack, int K, int Cap, 
             int i = None, d = None, m = None;
             unsigned char fi = 0, fd = 0, fm = 0;
             if (k > 0) {  // I from diagonal k - 1
-                if (s >= OE && Live[s - OE] && Mp[s - OE][k - 1] != None && Mp[s - OE][k - 1] > 0) i = Mp[s - OE][k - 1] - 1, fi = 1;
-                if (s >= Score_E && Live[s - Score_E] && Ip[s - Score_E][k - 1] != None && Ip[s - Score_E][k - 1] > 0 &&
-                    Ip[s - Score_E][k - 1] - 1 < i)
-                    i = Ip[s - Score_E][k - 1] - 1, fi = 2;
+                if (s >= OEI && Live[s - OEI] && Mp[s - OEI][k - 1] != None && Mp[s - OEI][k - 1] > 0) i = Mp[s - OEI][k - 1] - 1, fi = 1;
+                if (s >= EI && Live[s - EI] && Ip[s - EI][k - 1] != None && Ip[s - EI][k - 1] > 0 && Ip[s - EI][k - 1] - 1 < i)
+                    i = Ip[s - EI][k - 1] - 1, fi = 2;
             }
             if (k + 1 < NB) {  // D from diagonal k + 1
-                if (s >= OE && Live[s - OE] && Mp[s - OE][k + 1] != None && Mp[s - OE][k + 1] > 0) d = Mp[s - OE][k + 1], fd = 1;
-                if (s >= Score_E && Live[s - Score_E] && Dp[s - Score_E][k + 1] != None && Dp[s - Score_E][k + 1] > 0 &&
-                    Dp[s - Score_E][k + 1] < d)
-                    d = Dp[s - Score_E][k + 1], fd = 2;
+                if (s >= OED && Live[s - OED] && Mp[s - OED][k + 1] != None && Mp[s - OED][k + 1] > 0) d = Mp[s - OED][k + 1], fd = 1;
+                if (s >= ED && Live[s - ED] && Dp[s - ED][k + 1] != None && Dp[s - ED][k + 1] > 0 && Dp[s - ED][k + 1] < d)
+                    d = Dp[s - ED][k + 1], fd = 2;
             }
             if (s == 0) m = L, fm = 0;
             if (s >= Score_A && Score_A > 0 && Live[s - Score_A] && Mp[s - Score_A][k] != None && Mp[s - Score_A][k] > 0 &&
@@ -4335,14 +4355,14 @@ int Edit_Align_WFA(const uint64_t* W, int L, long G, int Slack, int K, int Cap, 
                 Ops.push_back('I');
                 Edits++;
                 const unsigned char f = If[c][k];
-                c -= f == 1 ? OE : Score_E;
+                c -= f == 1 ? OEI : EI;
                 k--;
                 State = f == 1 ? 0 : 1;
             } else {
                 Ops.push_back('D');
                 Edits++;
                 const unsigned char f = Df[c][k];
-                c -= f == 1 ? OE : Score_E;
+                c -= f == 1 ? OED : ED;
                 k++;
                 State = f == 1 ? 0 : 2;
             }
@@ -4435,7 +4455,7 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
         if (!Exact && !Use_Edit_Best && Gap == 0 && Packable[Strand] && G >= 0 && G + L + 64 <= static_cast<long>(Text_Length)) {
             const int H = static_cast<int>(Genome_Mismatches(static_cast<unsigned long>(G), 0, L, Packed[Strand]));
             // --score: only while no gap could be cheaper (a gap costs at least O + E).
-            if (H <= Own && H <= Edit_Limit && (!Use_Score || Score_A * H <= Score_O + Score_E)) {
+            if (H <= Own && H <= Edit_Limit && (!Use_Score || Score_A * H <= Score_O + std::min(Score_EI, Score_ED))) {
                 Ops.assign(static_cast<std::size_t>(L), 'M');
                 for (int W = 0; W * 32 < L; W++)
                     for (uint64_t Bits = Mismatch_Bits(Genome_Word(static_cast<unsigned long>(G) + W * 32), W, 0, std::min(L - W * 32, 32), Packed[Strand]); Bits;) {
@@ -4576,7 +4596,7 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     for (std::size_t k = 0; k < Records.size(); k++) {
         const Record& R = Records[k];
         const uint16_t Flag = (R.A->Strand ? BAM_FREVERSE : 0) | (k ? BAM_FSECONDARY : 0);
-        const int32_t Score = -R.A->Cost;
+        const int32_t Score = Score_M * L - R.A->Cost;
         E.Mapped_Edit(Name, Flag, R.Tid, R.Pos, Seq[R.A->Strand], Qual_Of[R.A->Strand], R.A->Cigar, R.A->Changes, R.A->MD,
                       static_cast<int>(Records.size()), Use_Score ? &Score : nullptr);
     }
@@ -5084,8 +5104,10 @@ void Usage(const char* prog) {
         "            reported gap-free (pure mismatches), not realigned\n"
         "  --edit-best  --edit: report each locus's best alignment instead (fewest changes,\n"
         "            gaps leftmost), aligning every hit's window\n"
-        "  --score A,O,E  --edit: rank alignments by affine cost, a mismatch A and a gap of\n"
-        "            length g O + g*E (bowtie2 end-to-end: 6,5,3), and write AS:i (minus the\n"
+        "  --score [scheme]  --edit: rank alignments by an affine score, written as AS:i:\n"
+        "            bwa-mem (default: match 1, mismatch 4, gap 6 + g), bowtie2 (0, 6, 5 + 3g),\n"
+        "            bwa-aln (0, 3, 11 + 4g), minimap2 (2, 8, 12 + 2g), M,B,O,E (match M,\n"
+        "            mismatch B, gap O + g*E) or A,O,E (no match score; the AS is then minus the\n"
         "            cost). Each locus gets its cheapest alignment; which loci, and -n, as before\n"
         "  --strata x  --edit: only hits with at most the read's fewest changes plus x\n"
         "            (the search stops past them; default: every hit within -n)\n"
@@ -5140,9 +5162,13 @@ int main(int argc, char** argv) {
             genomePrefix = argv[++i];
         } else if (std::strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             outputFile = argv[++i];
-        } else if (std::strcmp(argv[i], "--score") == 0 && i + 1 < argc) {
-            if (std::sscanf(argv[++i], "%d,%d,%d", &Score_A, &Score_O, &Score_E) != 3 || Score_A < 0 || Score_O < 0 || Score_E < 0) {
-                std::fprintf(stderr, "--score needs A,O,E (e.g. 6,5,3)\n");
+        } else if (std::strcmp(argv[i], "--score") == 0) {
+            // an optional scheme: the next argument if it is one, else bwa-mem
+            const char* Scheme = "bwa-mem";
+            if (i + 1 < argc && Score_Scheme(argv[i + 1])) Scheme = argv[++i];
+            else if (i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0]))) Scheme = argv[++i];  // bad numbers
+            if (!Score_Scheme(Scheme)) {
+                std::fprintf(stderr, "--score takes bwa-mem (default), bowtie2, bwa-aln, minimap2, M,B,O,E or A,O,E\n");
                 return 1;
             }
             Use_Edit = Use_Score = true;

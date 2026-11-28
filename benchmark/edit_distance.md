@@ -633,10 +633,14 @@ These figures are from before the case limits. With them, at `-n 7`:
 - **Noise:** Columba's all-hits times here are higher than in the run above (E. coli
   `-n 4`: 424 against 323 ms), so compare within a table.
 
-### Affine gap scores (`--score A,O,E`): scoring the CIGAR, measured against scoring at alignment time
+### Affine gap scores (`--score [scheme]`): scoring the CIGAR, measured against scoring at alignment time
 
 - **What it is:** an option for a more standard indel treatment. A mismatch costs A, a gap of
-  length g costs O + g·E (bowtie2 end-to-end: 6,5,3). `AS:i` is minus the cost.
+  length g costs O + g·E.
+  - The default is now BWA-MEM's scheme, with bowtie2's, BWA-aln's and minimap2's as options
+    (see "Scoring schemes" below).
+  - The measurements in this section used bowtie2 end-to-end's 6,5,3, where `AS:i` is minus
+    the cost.
 - **What does not change:** Levenshtein mapping stays as it is:
   - `-n` still bounds the edits a locus may need;
   - the search, the loci, the partition schemes, and `--strata` (in edits).
@@ -736,6 +740,51 @@ These figures are from before the case limits. With them, at `-n 7`:
     - A 2-mismatch hit (12) must wait for round 2 to finish, since a 2-base gap costs 11. A
       3-mismatch hit (18) waits for round 5.
     - With edits it could stop one round sooner.
+- **Scoring schemes (`--score [scheme]`; BWA-MEM when none is named):**
+
+| scheme | match M | mismatch B | gap of length g | cost per mismatch, insertion, deletion |
+|---|---:|---:|---|---|
+| `bwa-mem` (default) | 1 | 4 | 6 + g | 5, 6 + 2g, 6 + g |
+| `bowtie2` (end-to-end) | 0 | 6 | 5 + 3g | 6, 5 + 3g, 5 + 3g |
+| `bwa-aln` | 0 | 3 | 11 + 4g | 3, 11 + 4g, 11 + 4g |
+| `minimap2` (short reads) | 2 | 8 | 12 + 2g | 10, 12 + 4g, 12 + 2g |
+| `M,B,O,E` or `A,O,E` | as given | | | |
+
+  - **The match score:** the read is aligned whole, so an aligner's score is M·L less a cost.
+    - A mismatch costs B + M; an insertion's bases each lose their match too (O + g·(E + M)); a
+      deletion costs O + g·E.
+    - So insertions and deletions extend separately (`Score_EI`, `Score_ED`), and AS:i is M·L
+      minus the cost, the aligner's own score for that alignment.
+  - **minimap2:** its second gap cost (32 + g) is never the lower within `-n` 7. Its costs are
+    then exactly twice BWA-MEM's, so the alignments and ranking are the same and only AS
+    differs.
+  - **Checks:**
+    - the Gotoh reference (now with separate insertion and deletion costs and the match term)
+      agrees for every scheme: AS correct on every record, every record the window's cheapest,
+      E. coli and chr21, `-n 4` and `-n 7`, `-m 0` and `-m 1`;
+    - `--score bowtie2` is byte-identical to `--score 6,5,3`, and to 23038d0's `--score 6,5,3`;
+    - first hits are the best-scoring under BWA-MEM and BWA-aln, with no read lost.
+  - **BWA-MEM prefers long gaps:** a 3-base deletion (9) beats 2 mismatches (10). At `-n 7`, 76 of
+    30,375 chr21 records get a higher NM than the fewest-edit alignment.
+    - On these reads it also finds the one chr21 locus next to an N run that the edit output
+      misses (Columba's loci are all found at `-n 4` and `-n 7`).
+  - **The cost stop under each scheme** (first hit, 20,000 Illumina-like reads with indels, ms
+    search + output; measured with the machine at load ~2.7):
+
+| | edit | `bwa-mem` | `bwa-mem`, `EDIT_COST_STOP=0` | `bowtie2` | `bwa-aln` |
+|---|---:|---:|---:|---:|---:|
+| E. coli `-n 4` | 51 + 32 | 116 + 69 | 66 + 74 | 112 + 68 | 89 + 44 |
+| E. coli `-n 7` | 61 + 36 | 166 + 87 | 63 + 86 | 140 + 85 | 119 + 52 |
+| chr21 `-n 4` | 82 + 39 | 174 + 77 | 86 + 74 | 151 + 70 | 131 + 48 |
+| chr21 `-n 7` | 93 + 42 | 390 + 112 | 88 + 93 | 213 + 98 | 197 + 58 |
+
+  - **Why BWA-MEM's cost stop is the slowest:** an extra gap base costs only 1 there, so an
+    alignment with R changes can cost as little as R + 6. A 2-mismatch hit (10) waits for
+    round 4, and a 3-mismatch hit (15) for the whole `-n` 7 budget.
+  - **Stopping by edits instead** is 2–4× faster in search, and on these reads it gives a
+    lower-scoring first hit to 1 chr21 read per run.
+  - **All hits** (`-m 0`): BWA-MEM's search is as before, and output takes 1.6–1.9× as long
+    (chr21 `-n 7`: 192 → 373 ms).
 - **No DP in the scoring path:**
   - The cost always comes from the furthest-reach aligners: `Edit_Align_LV`, then `Edit_Align_WFA`.
   - The edit DP (`Edit_Align`) is only the fallback where they cannot run: near the genome's ends,
