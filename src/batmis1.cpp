@@ -47,8 +47,10 @@ extern "C" {
 namespace {
 
 constexpr int MAXTAG = 4096;
-constexpr int MAX_MISMATCHES_BOUND = 16;
 constexpr int MAX_MISMATCH_SEARCH = 7;  // -n up to this (Mm_Builder)
+// Changes a range records (SARange::Mismatch_Pos): -n is at most MAX_MISMATCH_SEARCH, so 8 hold
+// every one, and the 2-bit fields of 8 changes fit 16 bits (SARange stays 56 bytes).
+constexpr int MAX_MISMATCHES_BOUND = MAX_MISMATCH_SEARCH + 1;
 // Ranges with End-Start below this count their BWT characters directly (Count_Range)
 // instead of a second stored-count lookup. Counting is faster up to ~256 rows (cold) and
 // ~400 rows (cached), and much slower beyond; see benchmark/branch_threshold.md.
@@ -82,15 +84,18 @@ struct SARange {
     unsigned char Anchor = NO_ANCHOR;
     int Stage;                   // a reported mismatch hit: its stage (Result_List, Hit_Stage)
     unsigned char Mismatch_Pos[MAX_MISMATCHES_BOUND];
-    unsigned Mismatch_Char;
-    unsigned long Pos;           // located: forward-genome start of the read
+    uint16_t Mismatch_Char;
     // --edit: each recorded change's kind (Edit_Kind, 2 bits each, as Mismatch_Char), the
     // genome bases matched minus the read bases (insertions -1, deletions +1), and the last
-    // step's kind (0: a match or substitution) for the canonical rules.
-    unsigned Edit_Type = 0;
+    // step's kind (0: a match or substitution) for the canonical rules. They sit in what was
+    // padding: an SARange is copied at every search step, and 64 bytes cost Hamming 3-5%.
+    uint16_t Edit_Type = 0;
     signed char Gap = 0;
     unsigned char Last_Op = 0;
+    unsigned long Pos;           // located: forward-genome start of the read
 };
+static_assert(sizeof(SARange) <= 56, "SARange grew: it is copied at every search step");
+static_assert(2 * MAX_MISMATCHES_BOUND <= 16, "Mismatch_Char / Edit_Type hold 2 bits per change");
 
 // --edit: a change's kind. A substitution or insertion is charged to its read base; a
 // deletion (a genome base not in the read) between read bases i-1 and i is charged to i,
@@ -243,6 +248,7 @@ bool Use_Edit_Full = std::getenv("EDIT_FULL") && std::atoi(std::getenv("EDIT_FUL
 // --edit with -m > 0: a hit counts toward MaxHits only once every round before its count has
 // run, so the first hits are the best (Mm_Step::Round; EDIT_SETTLE=0: off, for measuring).
 bool Edit_Settle = false;
+bool Track_Rounds = false;  // Edit_Settle or --strata: Mm_Run follows the rounds (set once in main)
 // --edit --strata x: report only hits with at most the read's best changes plus x; the search
 // stops at the first round past that (Mm_Run). -1: every hit within -n.
 int Edit_Strata = -1;
@@ -1627,6 +1633,11 @@ struct Mm_Lane {
     unsigned long Same_Count[2][6];
     unsigned long Exact_Count[2];        // the read's exact occurrences by strand, from OP_COUNT_EXACT (0: none)
     unsigned long Same_Hit;              // the size at which Same_Count dropped the last search (0: none)
+    bool Same_By_Quarter;                // the target is a quarter's, smaller than the half's (statistics)
+    bool Same_By_Exact;                  // the target is the exact read's: a seed in neither half (statistics)
+    bool Known_Pending;                  // MM_LOCATE located Cur: Known_Add it at MM_LOCATED
+    // --edit's state, last: Hamming steps never touch it, and it is over 2 KB (Later), so it
+    // stays off the cache lines of the fields above.
     std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows with a hit (centre, slack) by strand
     // --edit with -m (Edit_Settle): hits not yet counted toward MaxHits, by strand and changes,
     // and the round up to which hits count (Mm_Step::Round).
@@ -1657,9 +1668,6 @@ struct Mm_Lane {
     std::vector<Edit_State> Edit_Memo;
     unsigned Edit_Gen = 0;
     int Edit_PC = -1;
-    bool Same_By_Quarter;                // the target is a quarter's, smaller than the half's (statistics)
-    bool Same_By_Exact;                  // the target is the exact read's: a seed in neither half (statistics)
-    bool Known_Pending;                  // MM_LOCATE located Cur: Known_Add it at MM_LOCATED
 };
 
 // Makes strand S the lane's active one (between steps only): swaps the per-strand fields.
@@ -3013,29 +3021,35 @@ int Edit_Best_Found(const Mm_Lane& L) {
     return Best;
 }
 
+// A new round has started (P.Round > L.Released_Round, Track_Rounds): --edit -m's held hits
+// count, and --strata may stop the read. Returns false when the read is done. Out of line:
+// Mm_Run's loop, which every step of every mode runs, keeps one test.
+__attribute__((noinline)) bool Mm_Round_Started(Mm_Lane& L, const Mm_Step& P) {
+    if (Edit_Settle) {  // the hits no unfound alignment can beat count: keys up to the least an
+                        // alignment with P.Round changes has (its changes, or its cost)
+        const int To_Key = std::min(Use_Score && Use_Cost_Stop ? Score_Least(P.Round) : static_cast<int>(P.Round), 255);
+        for (int c = L.Released + 1; c <= To_Key; c++) {
+            if (L.Res) L.Res[RL_HITS].hitCount += L.Later[L.Strand][c];
+            if (L.Two_Strands && L.Other.Res) L.Other.Res[RL_HITS].hitCount += L.Later[1 - L.Strand][c];
+            L.Later[0][c] = L.Later[1][c] = 0;
+        }
+        L.Released = std::max(L.Released, To_Key);
+    }
+    // --strata x: every alignment with fewer changes than this round has been found, so
+    // once the round is past the best hit's changes plus x, nothing left is reported.
+    if (Edit_Strata >= 0 && P.Round > Edit_Best_Found(L) + Edit_Strata) {
+        L.Done_Read = true;
+        return false;
+    }
+    L.Released_Round = P.Round;
+    return true;
+}
+
 void Mm_Run(Mm_Lane& L, unsigned MaxHits) {
     for (;;) {
         const Mm_Step& P = L.Program[L.PC];
         Mm_Set_Strand(L, P.Strand);
-        if ((Edit_Settle || Edit_Strata >= 0) && P.Round > L.Released_Round) {  // the rounds before P's have run
-            if (Edit_Settle) {  // the hits no unfound alignment can beat count: keys up to the least an
-                                // alignment with P.Round changes has (its changes, or its cost)
-                const int To_Key = std::min(Use_Score && Use_Cost_Stop ? Score_Least(P.Round) : static_cast<int>(P.Round), 255);
-                for (int c = L.Released + 1; c <= To_Key; c++) {
-                    if (L.Res) L.Res[RL_HITS].hitCount += L.Later[L.Strand][c];
-                    if (L.Two_Strands && L.Other.Res) L.Other.Res[RL_HITS].hitCount += L.Later[1 - L.Strand][c];
-                    L.Later[0][c] = L.Later[1][c] = 0;
-                }
-                L.Released = std::max(L.Released, To_Key);
-            }
-            // --strata x: every alignment with fewer changes than this round has been found, so
-            // once the round is past the best hit's changes plus x, nothing left is reported.
-            if (Edit_Strata >= 0 && P.Round > Edit_Best_Found(L) + Edit_Strata) {
-                L.Done_Read = true;
-                return;
-            }
-            L.Released_Round = P.Round;
-        }
+        if (__builtin_expect(Track_Rounds && P.Round > L.Released_Round, 0) && !Mm_Round_Started(L, P)) return;
         int Offset;
         switch (P.Op) {
             case OP_SEARCH: {
@@ -3392,17 +3406,19 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
             std::memset(L.Walk_St, 0, sizeof L.Walk_St);
             std::memset(L.Same_Count, 0, sizeof L.Same_Count);
             L.Exact_Count[0] = L.Exact_Count[1] = 0;
-            L.Edit_Seen[0].clear();
-            L.Edit_Seen[1].clear();
-            std::memset(L.Later, 0, sizeof L.Later);
-            L.Released = 0;
+            L.Released = 0;  // read by Mm_Run whenever Edit_Settle or --strata
             L.Released_Round = 0;
-            if (++L.Fail_Gen == 0) {  // wrapped: stale entries would look current
-                for (auto& F : L.Edit_Fails) F.Gen = 0;
-                L.Fail_Gen = 1;
+            if (Edit_Settle) std::memset(L.Later, 0, sizeof L.Later);  // 2 KB a read: only when used
+            if (Use_Edit) {  // --edit's per-read state
+                L.Edit_Seen[0].clear();
+                L.Edit_Seen[1].clear();
+                if (++L.Fail_Gen == 0) {  // wrapped: stale entries would look current
+                    for (auto& F : L.Edit_Fails) F.Gen = 0;
+                    L.Fail_Gen = 1;
+                }
+                L.Fail_N = 0;
+                L.Edit_PC = -1;
             }
-            L.Fail_N = 0;
-            L.Edit_PC = -1;
             Mm_Run(L, MaxHits);
             if (!L.Done_Read) return true;
             Finish(L);
@@ -5718,6 +5734,7 @@ int main(int argc, char** argv) {
         // could be over -n and leave the read unmapped, so counts must be whole there.
         if ((maxHits > 0 || Edit_Strata >= 0) && !std::getenv("EDIT_FULL")) Use_Edit_Full = true;
         Edit_Settle = maxHits > 0 && (!std::getenv("EDIT_SETTLE") || std::atoi(std::getenv("EDIT_SETTLE")) != 0);
+        Track_Rounds = Edit_Settle || Edit_Strata >= 0;
     }
     Track_Pos = samFormat && !useRef && samplingOk;
     Text_Length = revfmi->textLength;
