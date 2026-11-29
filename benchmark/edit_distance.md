@@ -864,6 +864,66 @@ These figures are from before the case limits. With them, at `-n 7`:
   - Search time does not change. A first-hit run costs about 25–50 ms more per 20,000 reads, so
     on chr21 `-n 7` the total goes from about 130 to 180 ms.
 
+### Against bwa mem, bwa aln and bowtie2
+
+- **Setup:**
+  - the realistic reads with indels (`simulate_reads.py --mode realistic --indel-rate 0.001`):
+    19,000 simulated 150 bp reads plus 1,000 random ones;
+  - one core (`taskset`), single thread, the tools' defaults unless shown;
+  - time is the best of 3 wall times minus the same run with one read, so index loading is
+    excluded; batmis1 runs first hit (`-m 1`, its default);
+  - a read is correct when its primary record is on the simulated strand within 25 bp of the
+    simulated start, after soft clipping.
+- **bwa aln with batmis1's budget:** `-n K -o K -e K -i 0 -d 0 -l 999`. That allows K differences,
+  up to K gap opens and extensions, indels anywhere, and no seed.
+- **Tools:** bwa 0.7.19 and bowtie2 2.5.4 (`--end-to-end`, `--sensitive` default and
+  `--very-sensitive`).
+
+| E. coli | map s | mapped | correct | misplaced | unmapped | random mapped |
+|---|---:|---:|---:|---:|---:|---:|
+| bwa mem | 0.713 | 19,000 | 18,745 | 255 | 0 | 0 |
+| bwa aln (default) | 0.809 | 18,797 | 18,550 | 247 | 203 | 0 |
+| bowtie2 `--sensitive` | 1.922 | 19,000 | 18,743 | 257 | 0 | 0 |
+| bowtie2 `--very-sensitive` | 2.377 | 19,000 | 18,743 | 257 | 0 | 0 |
+| bwa aln, budget 4 | 1.183 | 18,763 | 18,503 | 260 | 237 | 0 |
+| batmis1 `--edit -n 4` | 0.081 | 18,763 | 18,497 | 266 | 237 | 0 |
+| batmis1 `--edit -n 4 --score` | 0.150 | 18,763 | 18,499 | 264 | 237 | 0 |
+| bwa aln, budget 7 | 22.067 | 18,879 | 18,622 | 257 | 121 | 0 |
+| batmis1 `--edit -n 7` | 0.098 | 18,997 | 18,727 | 270 | 3 | 0 |
+| batmis1 `--edit -n 7 --score` | 0.242 | 18,997 | 18,729 | 268 | 3 | 0 |
+
+| chr21 | map s | mapped | correct | misplaced | unmapped | random mapped |
+|---|---:|---:|---:|---:|---:|---:|
+| bwa mem | 2.313 | 19,000 | 18,095 | 905 | 0 | 0 |
+| bwa aln (default) | 2.926 | 18,810 | 17,944 | 866 | 190 | 0 |
+| bowtie2 `--sensitive` | 5.115 | 18,998 | 18,100 | 898 | 2 | 0 |
+| bowtie2 `--very-sensitive` | 7.264 | 18,999 | 18,076 | 923 | 1 | 0 |
+| bwa aln, budget 4 | 3.925 | 18,765 | 17,865 | 900 | 235 | 0 |
+| batmis1 `--edit -n 4` | 0.116 | 18,765 | 17,875 | 890 | 235 | 0 |
+| batmis1 `--edit -n 4 --score` | 0.226 | 18,765 | 17,872 | 893 | 235 | 0 |
+| bwa aln, budget 7 | 64.702 | 18,831 | 17,933 | 898 | 169 | 0 |
+| batmis1 `--edit -n 7` | 0.125 | 18,998 | 18,098 | 900 | 2 | 0 |
+| batmis1 `--edit -n 7 --score` | 0.474 | 18,998 | 18,094 | 904 | 2 | 0 |
+
+- **Speed:**
+  - batmis1 `--edit -n 7` is 7–19× faster than bwa mem and 20–41× faster than bowtie2
+    `--sensitive`;
+  - it is 180–520× faster than bwa aln with the same budget;
+  - with `--score` it is still 3–5× faster than bwa mem.
+- **Hits:**
+  - at `-n 7`, batmis1 maps all but 2–3 of the simulated reads. Those need more than 7 edits; bwa mem
+    maps them by soft clipping. bowtie2 maps about the same number;
+  - with the same budget, bwa aln maps the same reads as batmis1 at 4 edits. At 7 edits it misses
+    118 (E. coli) and 167 (chr21) of them. The cause is not checked; it is likely bwa aln's
+    backtracking limits (`-m`, `-R`);
+  - no tool maps a random read.
+- **Misplaced reads are repeat ties:**
+  - 255 of bwa mem's 255 misplaced E. coli reads, and 904 of its 905 chr21 ones, have MAPQ ≤ 1;
+    bowtie2's 257 and 892 of 898 do too;
+  - batmis1's misplaced reads are mostly the same reads (E. coli 212 of 270, chr21 579 of 900 are
+    also misplaced by bwa mem). The rest are equally good copies picked differently.
+- **Scratch tools:** `scratchpad/edit/vs_tools/run.sh`, `hits.py`.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
