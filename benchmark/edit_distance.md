@@ -939,15 +939,29 @@ These figures are from before the case limits. With them, at `-n 7`:
   - no record is over K, and every first hit has the fewest edits;
   - `--score -m 1` equals the best score at Columba's loci;
   - no read is better placed by BWA-MEM or Bowtie 2 within the edit budget.
-- **Found 1: poly-G reads stall `--edit`.**
-  - **The read:** HG002 read SRR15395856.8616, 148 Gs out of 150 bases, a NovaSeq two-colour
-    artifact, makes `--edit -n 3 -m 0` against chr21 run for over an hour.
-  - **Pure poly-G:** a pure 150 bp poly-G read hangs `-n 2` and above, with `-m 0` and `-m 1`, and
-    with `--score`. Poly-A does not.
-  - **Unaffected:** the referee, Columba and Hamming `-n 3 -m 0` finish that read in about a second.
-  - **Where the time goes:** output (`Encode_Sam_Edit`), not the search. It ends with 0 records.
-  - **In the pilot:** these HG002 runs hit the 10-minute limit, and HG002 `-m 1 -n 7` is
-    3.6× slower than Columba best.
+- **Found 1, fixed (94e1b6a): poly-G reads stalled `--edit`.**
+  - **The read:** HG002 read SRR15395856.8616 (148 Gs of 150, a NovaSeq two-colour artifact) ran
+    for over an hour at `-n 3 -m 0` against chr21. A pure poly-G read hung `-n 2` and above, with
+    `-m 0`, `-m 1` and `--score`.
+  - **Cause:** the index stores a reference N as C, so poly-G (as poly-C) matches every base of
+    chr21's N runs. That gave one SA range of about 8.7M rows per gap and index direction,
+    0.18–0.5G rows per read, all decoded and aligned, and none reportable. Output's check for
+    windows already aligned was also linear per candidate (quadratic per read).
+  - **Fix:**
+    - **N-run ranges:** a range inside the SA interval of C^T (T = read length − `-n`) is dropped
+      before decoding when no C^T window of the genome is free of N (`Setup_N_Rows`). That is
+      exact: every row of such a range lies over an N. `EDIT_N_ROWS=0` keeps them.
+    - **Windows over N:** a window whose core holds an N is not aligned.
+    - **Windows already aligned:** these are kept ordered by centre (n log n).
+  - **Result:**
+    - **Speed:** the poly-G reads now take 0.07–0.14 s.
+    - **Output:** byte-identical on 32 realistic-read runs. Columba is 71/72 with and without
+      `--score`, the 6 mismatch suites and `make test` pass, and output on ordinary reads is
+      0–6% slower.
+    - **HG002 pilot:** every check is now exact against Columba and the other tools.
+  - **What is left on HG002:** `-n 7` is about 250 s per million reads against Columba's 54–75. That
+    is the search (7.0 s per 20k reads, output 0.02 s), the known `-n 7` cost of repetitive
+    reads: most HG002 reads come from other chromosomes and have no chr21 hit.
 - **Found 2: genome ends (SARS-CoV-2, its 3′ poly-A end):**
   - **A missed locus:** one read hangs one base past the genome end. It is missed at `-n 1`
     (Columba finds it) and found at `-n 2`.
@@ -966,7 +980,7 @@ These figures are from before the case limits. With them, at `-n 7`:
 | real ARTIC | 2.7 | 8.5 | 3.4 | 3.4 | 18.5 | 13.5 | 72.2 |
 | E. coli indels | 4.6 | 13.1 | 11.1 | 12.8 | 29.8 | 37.9 | 101.7 |
 | chr21 indels | 6.2 | 80.5 | 22.5 | 30.5 | 79.1 | 112.6 | 226.7 |
-| HG002 on chr21 | 271.8 | timeout | timeout | 74.9 | 54.1 | 253.7 | 152.9 |
+| HG002 on chr21 | 251.2 | 274.1 | 260.1 | 74.9 | 54.1 | 253.7 | 152.9 |
 
 ## Not done yet
 
