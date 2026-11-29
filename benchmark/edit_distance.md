@@ -959,9 +959,25 @@ These figures are from before the case limits. With them, at `-n 7`:
       `--score`, the 6 mismatch suites and `make test` pass, and output on ordinary reads is
       0–6% slower.
     - **HG002 pilot:** every check is now exact against Columba and the other tools.
-  - **What is left on HG002:** `-n 7` is about 250 s per million reads against Columba's 54–75. That
-    is the search (7.0 s per 20k reads, output 0.02 s), the known `-n 7` cost of repetitive
-    reads: most HG002 reads come from other chromosomes and have no chr21 hit.
+  - **The search had the same problem (f199d3b).** The HG002 `-n 7` gap to Columba (250 s per
+    million reads against 54–75) was not repeats.
+    - **Where it was:** the 12% of no-hit reads with a poly-G tail (a G or C run of at least 20)
+      cost 3.35 s per 1,743 reads, against 0.12 s per 13,266 for the rest (Columba: 0.03 s and
+      0.25 s). Their extensions followed the C run into the N runs, kept ranges of about 8.7M rows
+      and spent their edits there, deferred and resumed every round. Chain resumes in round 7
+      were 815 nodes per read, against 42 in Hamming mode.
+    - **The fix:** `Setup_N_Rows` also finds M, the shortest run with no N-free C^M window. A node
+      whose range lies inside the SA interval of C^M has just matched C^M (backward search keeps
+      the newest bases first), so every alignment through it covers an N. `Edit_Node` drops it
+      (`In_N_Search`).
+    - **Result:**
+      - **The poly-G-tail reads:** 3.38 s → 0.020 s per 1,743.
+      - **HG002 20k, `-n 7 -m 1`:** 4.43 s → 0.84 s (Columba best: 1.34 s).
+      - **HG002 20k, `-n 7 -m 0`:** 4.65 s → 1.12 s (Columba all: 1.01 s).
+      - **HG002 20k, `-n 4`:** about 4× faster.
+      - **Output:** byte-identical. Columba is 71/72, and the mismatch suites and `make test` pass.
+    - **Hamming mode** has the same weakness, milder (0.34 s against 0.11 s on those reads). It is
+      left alone: there, hits over an N count toward `-m` by design.
 - **Found 2: genome ends (SARS-CoV-2, its 3′ poly-A end):**
   - **A missed locus:** one read hangs one base past the genome end. It is missed at `-n 1`
     (Columba finds it) and found at `-n 2`.
@@ -980,7 +996,7 @@ These figures are from before the case limits. With them, at `-n 7`:
 | real ARTIC | 2.7 | 8.5 | 3.4 | 3.4 | 18.5 | 13.5 | 72.2 |
 | E. coli indels | 4.6 | 13.1 | 11.1 | 12.8 | 29.8 | 37.9 | 101.7 |
 | chr21 indels | 6.2 | 80.5 | 22.5 | 30.5 | 79.1 | 112.6 | 226.7 |
-| HG002 on chr21 | 251.2 | 274.1 | 260.1 | 74.9 | 54.1 | 253.7 | 152.9 |
+| HG002 on chr21 | 62.6 | 83.5 | 91.2 | 74.9 | 54.1 | 253.7 | 152.9 |
 
 ## Not done yet
 

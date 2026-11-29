@@ -176,20 +176,20 @@ All hits, loci within K edits:
 
 | tool/K/mode | reads | map s | s per million reads | peak MB |
 |---|---:|---:|---:|---:|
-| batmis1_edit/k2/all | 199852 | 1.17 | 5.854 | 474.2 |
-| batmis1_edit/k2/first | 199852 | 1.13 | 5.654 | 471.9 |
-| batmis1_edit/k4/all | 199852 | 8.43 | 42.181 | 771.2 |
-| batmis1_edit/k4/first | 199852 | 8.21 | 41.08 | 751.6 |
-| batmis1_edit/k7/all | 199852 | 54.78 | 274.103 | 2452.4 |
-| batmis1_edit/k7/first | 199852 | 50.21 | 251.236 | 2256.9 |
-| batmis1_score_bowtie2/k4/all | 199852 | 8.16 | 40.83 | 771.1 |
-| batmis1_score_bowtie2/k4/first | 199852 | 8.18 | 40.93 | 753.8 |
-| batmis1_score_bowtie2/k7/all | 199852 | 52.8 | 264.196 | 2452.1 |
-| batmis1_score_bowtie2/k7/first | 199852 | 51.38 | 257.09 | 2279.7 |
-| batmis1_score_bwa-mem/k4/all | 199852 | 8.42 | 42.131 | 770.6 |
-| batmis1_score_bwa-mem/k4/first | 199852 | 7.97 | 39.88 | 755.2 |
-| batmis1_score_bwa-mem/k7/all | 199852 | 53.72 | 268.799 | 2452.0 |
-| batmis1_score_bwa-mem/k7/first | 199852 | 51.98 | 260.092 | 2311.3 |
+| batmis1_edit/k2/all | 199852 | 1.1 | 5.504 | 426.3 |
+| batmis1_edit/k2/first | 199852 | 1.08 | 5.404 | 423.8 |
+| batmis1_edit/k4/all | 199852 | 2.85 | 14.261 | 457.7 |
+| batmis1_edit/k4/first | 199852 | 2.45 | 12.259 | 432.9 |
+| batmis1_edit/k7/all | 199852 | 16.68 | 83.462 | 768.0 |
+| batmis1_edit/k7/first | 199852 | 12.52 | 62.646 | 510.6 |
+| batmis1_score_bowtie2/k4/all | 199852 | 3.33 | 16.662 | 457.7 |
+| batmis1_score_bowtie2/k4/first | 199852 | 2.99 | 14.961 | 436.8 |
+| batmis1_score_bowtie2/k7/all | 199852 | 16.26 | 81.36 | 768.2 |
+| batmis1_score_bowtie2/k7/first | 199852 | 15.24 | 76.256 | 544.9 |
+| batmis1_score_bwa-mem/k4/all | 199852 | 3.02 | 15.111 | 457.7 |
+| batmis1_score_bwa-mem/k4/first | 199852 | 3.1 | 15.511 | 438.9 |
+| batmis1_score_bwa-mem/k7/all | 199852 | 19.43 | 97.222 | 768.3 |
+| batmis1_score_bwa-mem/k7/first | 199852 | 18.22 | 91.167 | 585.3 |
 | bowtie2_default_sens/k-/first | 199852 | 30.56 | 152.913 | 62.5 |
 | bowtie2_default_vsens/k-/first | 199852 | 52.47 | 262.544 | 64.6 |
 | bowtie2_matched_sens/k-/all | 199852 | 496.35 | 2483.588 | 68.9 |

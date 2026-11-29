@@ -698,46 +698,46 @@
  },
  "timing": {
   "batmis1_edit/k2/first": {
-   "map_s": 1.13,
+   "map_s": 1.08,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 5.654,
-   "max_rss_mb": 471.9
+   "s_per_million": 5.404,
+   "max_rss_mb": 423.8
   },
   "batmis1_edit/k2/all": {
-   "map_s": 1.17,
+   "map_s": 1.1,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 5.854,
-   "max_rss_mb": 474.2
+   "s_per_million": 5.504,
+   "max_rss_mb": 426.3
   },
   "batmis1_edit/k4/first": {
-   "map_s": 8.21,
+   "map_s": 2.45,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 41.08,
-   "max_rss_mb": 751.6
+   "s_per_million": 12.259,
+   "max_rss_mb": 432.9
   },
   "batmis1_edit/k4/all": {
-   "map_s": 8.43,
+   "map_s": 2.85,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 42.181,
-   "max_rss_mb": 771.2
+   "s_per_million": 14.261,
+   "max_rss_mb": 457.7
   },
   "batmis1_edit/k7/first": {
-   "map_s": 50.21,
+   "map_s": 12.52,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 251.236,
-   "max_rss_mb": 2256.9
+   "s_per_million": 62.646,
+   "max_rss_mb": 510.6
   },
   "batmis1_edit/k7/all": {
-   "map_s": 54.78,
+   "map_s": 16.68,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 274.103,
-   "max_rss_mb": 2452.4
+   "s_per_million": 83.462,
+   "max_rss_mb": 768.0
   },
   "columba_edit/k2/all": {
    "map_s": 1.6,
@@ -782,60 +782,60 @@
    "max_rss_mb": 216.2
   },
   "batmis1_score_bwa-mem/k4/first": {
-   "map_s": 7.97,
-   "load_s": 0.03,
+   "map_s": 3.1,
+   "load_s": 0.04,
    "reads": 199852,
-   "s_per_million": 39.88,
-   "max_rss_mb": 755.2
+   "s_per_million": 15.511,
+   "max_rss_mb": 438.9
   },
   "batmis1_score_bwa-mem/k4/all": {
-   "map_s": 8.42,
+   "map_s": 3.02,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 42.131,
-   "max_rss_mb": 770.6
+   "s_per_million": 15.111,
+   "max_rss_mb": 457.7
   },
   "batmis1_score_bwa-mem/k7/first": {
-   "map_s": 51.98,
+   "map_s": 18.22,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 260.092,
-   "max_rss_mb": 2311.3
+   "s_per_million": 91.167,
+   "max_rss_mb": 585.3
   },
   "batmis1_score_bwa-mem/k7/all": {
-   "map_s": 53.72,
-   "load_s": 0.03,
+   "map_s": 19.43,
+   "load_s": 0.04,
    "reads": 199852,
-   "s_per_million": 268.799,
-   "max_rss_mb": 2452.0
+   "s_per_million": 97.222,
+   "max_rss_mb": 768.3
   },
   "batmis1_score_bowtie2/k4/first": {
-   "map_s": 8.18,
-   "load_s": 0.03,
+   "map_s": 2.99,
+   "load_s": 0.04,
    "reads": 199852,
-   "s_per_million": 40.93,
-   "max_rss_mb": 753.8
+   "s_per_million": 14.961,
+   "max_rss_mb": 436.8
   },
   "batmis1_score_bowtie2/k4/all": {
-   "map_s": 8.16,
-   "load_s": 0.03,
+   "map_s": 3.33,
+   "load_s": 0.04,
    "reads": 199852,
-   "s_per_million": 40.83,
-   "max_rss_mb": 771.1
+   "s_per_million": 16.662,
+   "max_rss_mb": 457.7
   },
   "batmis1_score_bowtie2/k7/first": {
-   "map_s": 51.38,
+   "map_s": 15.24,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 257.09,
-   "max_rss_mb": 2279.7
+   "s_per_million": 76.256,
+   "max_rss_mb": 544.9
   },
   "batmis1_score_bowtie2/k7/all": {
-   "map_s": 52.8,
+   "map_s": 16.26,
    "load_s": 0.03,
    "reads": 199852,
-   "s_per_million": 264.196,
-   "max_rss_mb": 2452.1
+   "s_per_million": 81.36,
+   "max_rss_mb": 768.2
   },
   "bwa_mem_matched/k-/first": {
    "map_s": 51.96,
