@@ -49,6 +49,24 @@ batmis1 -g genome.fa -q reads.fq -n 2 -m 10 --sam -t 8 -o hits.sam
 batmis2 -g genome.fa -q reads.fq -n 2 -m 10 --sam -t 8 -o hits.sam
 ```
 
+**Edit distance.** With `--edit`, both mappers report hits within `-n` edits (substitutions,
+insertions and deletions, 0–7) instead of mismatches. It needs the reference and `--sam` or
+`--bam`. `benchmark/edit_distance.md` has the method and its measurements; `benchmark/edit_score/`
+is the test suite against Columba, BWA-MEM and Bowtie 2.
+- **`--edit-best`:** each locus's best alignment. The default reports a hit gap-free when its
+  diagonal has no more mismatches than its own changes.
+- **`--score [scheme]`:** ranks alignments by an affine score, written as `AS:i`. The schemes are
+  `bwa-mem` (the default), `bowtie2`, `bwa-aln`, `minimap2`, `M,B,O,E` or `A,O,E`.
+- **`--strata x`:** only hits with at most the read's fewest edits plus x.
+- **`--max-gaps G`:** alignments with at most G gaps (1–3).
+- **Speed:** without `--edit`, the search is the mismatch search as before.
+
+batmis2 `--edit` gives byte-identical output to batmis1 `--edit`.
+
+**Reference N.** The index stores an N as C. Both mappers drop search nodes and output ranges
+that lie wholly in N runs, which a read with a poly-G tail would otherwise walk. Such hits are
+never written, and they do not count toward `-m`.
+
 **Batch size.** Both search 16 reads at a time (`--batch`), which does not affect the
 output. To check that on another machine, run a workload a few times with `--batch auto`:
 it times 4, 8 and 16, and prints the times and how far 16 is from the fastest. If another
