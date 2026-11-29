@@ -102,6 +102,17 @@ finished run, and the runs in progress with the age of their phase (one over its
 hung process, or was left by a job that stopped). A run writes `run.json` only when it finishes,
 so a job can be cancelled and resubmitted with the same `SELECT`: only the run in progress is
 redone. Never run two jobs whose `SELECT`s overlap; they delete each other's run directories.
+
+A finished run is never redone, whatever its status. After fixing a cause (an index, a tool),
+`bench.py reset --set ... [--status error,timeout,skipped]` removes the selected runs with that
+status (default `error`; `--dry-run` lists them), and the same job resubmitted does them again;
+then `correct` and `collect` (or `4_report.sbatch`) again. For example:
+
+```sh
+python3 ../bench.py reset --set 'genome=sarscov2|ecoli' --dry-run | cut -d/ -f3 | sort | uniq -c
+python3 ../bench.py reset --set 'genome=sarscov2|ecoli'
+sbatch --export=ALL,SELECT='genome=sarscov2|ecoli' 3_runs.sbatch
+```
 `sbatch interim.sbatch` writes an interim report from the finished runs into
 `interim_<date>/` beside the work directory (`SELECT` limits its scoring, default the small
 genomes); `bench.py collect` plus `report.py` by hand does the same without the scoring.

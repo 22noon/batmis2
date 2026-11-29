@@ -12,6 +12,9 @@
   bench.py [-c ...] status [filters]              done/timeout/error per tool, the newest finished
                                                   run, and the runs in progress with their age
   bench.py [-c ...] run [filters] [--dry-run]     run the matrix's missing runs, in order
+  bench.py [-c ...] reset [filters] [--status error,timeout,skipped] [--dry-run]
+                                                  forget finished runs with that status (default
+                                                  error), so that `run` does them again
   bench.py [-c ...] truth [--datasets d,..]       brute-force hits of the correctness sets
   bench.py [-c ...] correct [filters]             score the correctness runs
   bench.py [-c ...] discrepancies [filters] [--read NAME]   explain each missed or extra hit
@@ -732,6 +735,32 @@ def cmd_status(cfg, a):
         print("in progress: none (no job is running these runs)")
 
 
+def cmd_reset(cfg, a):
+    """Forget the selected runs that finished with one of --status (default: error), so that the
+    next `run` (or `calibrate`, for calibration runs) does them again: each one's run directory
+    is removed, with its local output. Runs that are ok, or not finished, are left alone, and so
+    are index builds (`index` rebuilds a failed one by itself). --dry-run lists them instead."""
+    want = set((a.status or "error").split(","))
+    if want - {"error", "timeout", "skipped"}:
+        sys.exit(f"reset: --status takes error, timeout, skipped (not {', '.join(sorted(want - {'error', 'timeout', 'skipped'}))})")
+    n = 0
+    for r in select(matrix(cfg), a):
+        rp = os.path.join(run_dir(cfg, r), "run.json")
+        if not os.path.exists(rp):
+            continue
+        st = json.load(open(rp)).get("status", "error")
+        if st not in want:
+            continue
+        n += 1
+        if a.dry_run:
+            print(f"{st} {r['id']}")
+            continue
+        shutil.rmtree(run_dir(cfg, r), ignore_errors=True)
+        if output_dir(cfg, r) != run_dir(cfg, r):
+            shutil.rmtree(output_dir(cfg, r), ignore_errors=True)
+    print(f"{n} runs with status {'|'.join(sorted(want))} {'would be reset' if a.dry_run else 'reset'}", file=sys.stderr)
+
+
 def cmd_run(cfg, a):
     # Calibration runs belong to `calibrate`, which fits the plan after them.
     runs = [r for r in select(matrix(cfg), a) if not done(cfg, r) and r["kind"] != "calib"]
@@ -916,10 +945,12 @@ def main():
     p = sub.add_parser("index"); p.add_argument("--genomes"); p.add_argument("--indexes")
     sub.add_parser("calibrate")
     sub.add_parser("estimate")
-    for name in ("list", "status", "run", "correct", "discrepancies"):
+    for name in ("list", "status", "run", "reset", "correct", "discrepancies"):
         p = sub.add_parser(name); p.add_argument("--set")
-        if name == "run":
+        if name in ("run", "reset"):
             p.add_argument("--dry-run", action="store_true")
+        if name == "reset":
+            p.add_argument("--status", help="statuses to reset, comma-separated: error (default), timeout, skipped")
         if name == "discrepancies":
             p.add_argument("--read", help="show one read of the one selected set")
     p = sub.add_parser("truth"); p.add_argument("--datasets")
