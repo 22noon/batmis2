@@ -1,0 +1,1683 @@
+{
+ "set": "sim_chr21_indel",
+ "genome": "chr21",
+ "simulated": true,
+ "referee_reads": 2000,
+ "correct_reads": 20000,
+ "edit": {
+  "1": {
+   "k": 1,
+   "missing_runs": [],
+   "validity": {
+    "batmis1 -m 0": {
+     "records": 12754,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "batmis1 -m 1": {
+     "records": 10931,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a all": {
+     "records": 12754,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a best": {
+     "records": 12643,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    }
+   },
+   "referee": {
+    "reads": 2000,
+    "loci": 1378,
+    "batmis1 -m 0": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 1378
+    },
+    "Columba -a all": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 1378
+    }
+   },
+   "vs_columba": {
+    "batmis_loci": 12754,
+    "columba_loci": 12754,
+    "missed_by_batmis1": {},
+    "missed_by_columba": {}
+   },
+   "first": {
+    "batmis1 -m 1": {
+     "best": 10931,
+     "no_hit": 9069
+    },
+    "Columba -a best": {
+     "best": 10931,
+     "no_hit": 9069
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 10451,
+     "unmapped": 7069,
+     "misplaced_tie": 480,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5096,
+       51
+      ],
+      "1": [
+       6506,
+       5355,
+       908
+      ],
+      "2": [
+       3895,
+       0,
+       3895
+      ],
+      "3": [
+       1547,
+       0,
+       1547
+      ],
+      "4": [
+       517,
+       0,
+       517
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    },
+    "Columba -a best": {
+     "correct": 10452,
+     "unmapped": 7069,
+     "misplaced_tie": 479,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5100,
+       51
+      ],
+      "1": [
+       6506,
+       5352,
+       908
+      ],
+      "2": [
+       3895,
+       0,
+       3895
+      ],
+      "3": [
+       1547,
+       0,
+       1547
+      ],
+      "4": [
+       517,
+       0,
+       517
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    }
+   },
+   "examples": []
+  },
+  "2": {
+   "k": 2,
+   "missing_runs": [],
+   "validity": {
+    "batmis1 -m 0": {
+     "records": 17975,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "batmis1 -m 1": {
+     "records": 15170,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a all": {
+     "records": 17975,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a best": {
+     "records": 19807,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 2260
+    }
+   },
+   "referee": {
+    "reads": 2000,
+    "loci": 1981,
+    "batmis1 -m 0": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 1981
+    },
+    "Columba -a all": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 1981
+    }
+   },
+   "vs_columba": {
+    "batmis_loci": 17975,
+    "columba_loci": 17975,
+    "missed_by_batmis1": {},
+    "missed_by_columba": {}
+   },
+   "first": {
+    "batmis1 -m 1": {
+     "best": 15170,
+     "no_hit": 4830
+    },
+    "Columba -a best": {
+     "best": 15170,
+     "no_hit": 4830
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 14496,
+     "unmapped": 2830,
+     "misplaced_tie": 674,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5143,
+       2
+      ],
+      "1": [
+       6506,
+       6158,
+       72
+      ],
+      "2": [
+       3895,
+       3195,
+       541
+      ],
+      "3": [
+       1547,
+       0,
+       1547
+      ],
+      "4": [
+       517,
+       0,
+       517
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    },
+    "Columba -a best": {
+     "correct": 14494,
+     "unmapped": 2830,
+     "misplaced_tie": 676,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5147,
+       2
+      ],
+      "1": [
+       6506,
+       6152,
+       72
+      ],
+      "2": [
+       3895,
+       3195,
+       541
+      ],
+      "3": [
+       1547,
+       0,
+       1547
+      ],
+      "4": [
+       517,
+       0,
+       517
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    }
+   },
+   "examples": []
+  },
+  "3": {
+   "k": 3,
+   "missing_runs": [],
+   "validity": {
+    "batmis1 -m 0": {
+     "records": 20867,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "batmis1 -m 1": {
+     "records": 17094,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a all": {
+     "records": 20867,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a best": {
+     "records": 19807,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    }
+   },
+   "referee": {
+    "reads": 2000,
+    "loci": 2309,
+    "batmis1 -m 0": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2309
+    },
+    "Columba -a all": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2309
+    }
+   },
+   "vs_columba": {
+    "batmis_loci": 20867,
+    "columba_loci": 20867,
+    "missed_by_batmis1": {},
+    "missed_by_columba": {}
+   },
+   "first": {
+    "batmis1 -m 1": {
+     "best": 17094,
+     "no_hit": 2906
+    },
+    "Columba -a best": {
+     "best": 17094,
+     "no_hit": 2906
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 16325,
+     "unmapped": 906,
+     "misplaced_tie": 769,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5145,
+       0
+      ],
+      "1": [
+       6506,
+       6224,
+       2
+      ],
+      "2": [
+       3895,
+       3685,
+       29
+      ],
+      "3": [
+       1547,
+       1269,
+       209
+      ],
+      "4": [
+       517,
+       2,
+       515
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    },
+    "Columba -a best": {
+     "correct": 16322,
+     "unmapped": 906,
+     "misplaced_tie": 772,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5149,
+       0
+      ],
+      "1": [
+       6506,
+       6220,
+       2
+      ],
+      "2": [
+       3895,
+       3685,
+       29
+      ],
+      "3": [
+       1547,
+       1266,
+       209
+      ],
+      "4": [
+       517,
+       2,
+       515
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    }
+   },
+   "examples": []
+  },
+  "4": {
+   "k": 4,
+   "missing_runs": [],
+   "validity": {
+    "batmis1 -m 0": {
+     "records": 22629,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "batmis1 -m 1": {
+     "records": 17753,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a all": {
+     "records": 22629,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a best": {
+     "records": 20569,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    }
+   },
+   "referee": {
+    "reads": 2000,
+    "loci": 2546,
+    "batmis1 -m 0": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2546
+    },
+    "Columba -a all": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2546
+    }
+   },
+   "vs_columba": {
+    "batmis_loci": 22629,
+    "columba_loci": 22629,
+    "missed_by_batmis1": {},
+    "missed_by_columba": {}
+   },
+   "first": {
+    "batmis1 -m 1": {
+     "best": 17753,
+     "no_hit": 2247
+    },
+    "Columba -a best": {
+     "best": 17753,
+     "no_hit": 2247
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 16949,
+     "misplaced_tie": 804,
+     "unmapped": 247,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5145,
+       0
+      ],
+      "1": [
+       6506,
+       6226,
+       0
+      ],
+      "2": [
+       3895,
+       3709,
+       3
+      ],
+      "3": [
+       1547,
+       1448,
+       19
+      ],
+      "4": [
+       517,
+       421,
+       74
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    },
+    "Columba -a best": {
+     "correct": 16946,
+     "misplaced_tie": 807,
+     "unmapped": 247,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5149,
+       0
+      ],
+      "1": [
+       6506,
+       6222,
+       0
+      ],
+      "2": [
+       3895,
+       3709,
+       3
+      ],
+      "3": [
+       1547,
+       1445,
+       19
+      ],
+      "4": [
+       517,
+       421,
+       74
+      ],
+      "5": [
+       129,
+       0,
+       129
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    }
+   },
+   "examples": []
+  },
+  "5": {
+   "k": 5,
+   "missing_runs": [],
+   "validity": {
+    "batmis1 -m 0": {
+     "records": 24322,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "batmis1 -m 1": {
+     "records": 17950,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a all": {
+     "records": 24322,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a best": {
+     "records": 20829,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 47
+    }
+   },
+   "referee": {
+    "reads": 2000,
+    "loci": 2751,
+    "batmis1 -m 0": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2751
+    },
+    "Columba -a all": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2751
+    }
+   },
+   "vs_columba": {
+    "batmis_loci": 24322,
+    "columba_loci": 24322,
+    "missed_by_batmis1": {},
+    "missed_by_columba": {}
+   },
+   "first": {
+    "batmis1 -m 1": {
+     "best": 17950,
+     "no_hit": 2050
+    },
+    "Columba -a best": {
+     "best": 17950,
+     "no_hit": 2050
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 17140,
+     "misplaced_tie": 810,
+     "unmapped": 50,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5145,
+       0
+      ],
+      "1": [
+       6506,
+       6226,
+       0
+      ],
+      "2": [
+       3895,
+       3712,
+       0
+      ],
+      "3": [
+       1547,
+       1464,
+       1
+      ],
+      "4": [
+       517,
+       489,
+       5
+      ],
+      "5": [
+       129,
+       104,
+       22
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    },
+    "Columba -a best": {
+     "correct": 17138,
+     "misplaced_tie": 812,
+     "unmapped": 50,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5149,
+       0
+      ],
+      "1": [
+       6506,
+       6222,
+       0
+      ],
+      "2": [
+       3895,
+       3712,
+       0
+      ],
+      "3": [
+       1547,
+       1461,
+       1
+      ],
+      "4": [
+       517,
+       490,
+       5
+      ],
+      "5": [
+       129,
+       104,
+       22
+      ],
+      "6": [
+       16,
+       0,
+       16
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    }
+   },
+   "examples": []
+  },
+  "6": {
+   "k": 6,
+   "missing_runs": [],
+   "validity": {
+    "batmis1 -m 0": {
+     "records": 26186,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "batmis1 -m 1": {
+     "records": 17991,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a all": {
+     "records": 26186,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a best": {
+     "records": 20829,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    }
+   },
+   "referee": {
+    "reads": 2000,
+    "loci": 2984,
+    "batmis1 -m 0": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2984
+    },
+    "Columba -a all": {
+     "missed": {},
+     "unconfirmed": 0,
+     "confirmed": 2984
+    }
+   },
+   "vs_columba": {
+    "batmis_loci": 26186,
+    "columba_loci": 26186,
+    "missed_by_batmis1": {},
+    "missed_by_columba": {}
+   },
+   "first": {
+    "batmis1 -m 1": {
+     "best": 17991,
+     "no_hit": 2009
+    },
+    "Columba -a best": {
+     "best": 17991,
+     "no_hit": 2009
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 17177,
+     "misplaced_tie": 814,
+     "unmapped": 9,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5145,
+       0
+      ],
+      "1": [
+       6506,
+       6226,
+       0
+      ],
+      "2": [
+       3895,
+       3712,
+       0
+      ],
+      "3": [
+       1547,
+       1465,
+       0
+      ],
+      "4": [
+       517,
+       493,
+       1
+      ],
+      "5": [
+       129,
+       124,
+       1
+      ],
+      "6": [
+       16,
+       12,
+       1
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    },
+    "Columba -a best": {
+     "correct": 17175,
+     "misplaced_tie": 816,
+     "unmapped": 9,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5149,
+       0
+      ],
+      "1": [
+       6506,
+       6222,
+       0
+      ],
+      "2": [
+       3895,
+       3712,
+       0
+      ],
+      "3": [
+       1547,
+       1462,
+       0
+      ],
+      "4": [
+       517,
+       494,
+       1
+      ],
+      "5": [
+       129,
+       124,
+       1
+      ],
+      "6": [
+       16,
+       12,
+       1
+      ],
+      "7": [
+       6,
+       0,
+       6
+      ]
+     }
+    }
+   },
+   "examples": []
+  },
+  "7": {
+   "k": 7,
+   "missing_runs": [],
+   "validity": {
+    "batmis1 -m 0": {
+     "records": 28628,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "batmis1 -m 1": {
+     "records": 17997,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a all": {
+     "records": 28628,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    },
+    "Columba -a best": {
+     "records": 20835,
+     "over_k": 0,
+     "nm_differs": 0,
+     "beyond_k_ignored": 0
+    }
+   },
+   "referee": {
+    "reads": 2000,
+    "loci": 3346,
+    "batmis1 -m 0": {
+     "missed": {
+      "overlapping": 3
+     },
+     "unconfirmed": 0,
+     "confirmed": 3343
+    },
+    "Columba -a all": {
+     "missed": {
+      "overlapping": 3
+     },
+     "unconfirmed": 0,
+     "confirmed": 3343
+    }
+   },
+   "vs_columba": {
+    "batmis_loci": 28628,
+    "columba_loci": 28628,
+    "missed_by_batmis1": {},
+    "missed_by_columba": {}
+   },
+   "first": {
+    "batmis1 -m 1": {
+     "best": 17997,
+     "no_hit": 2003
+    },
+    "Columba -a best": {
+     "best": 17997,
+     "no_hit": 2003
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 17183,
+     "misplaced_tie": 814,
+     "unmapped": 3,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5145,
+       0
+      ],
+      "1": [
+       6506,
+       6226,
+       0
+      ],
+      "2": [
+       3895,
+       3712,
+       0
+      ],
+      "3": [
+       1547,
+       1465,
+       0
+      ],
+      "4": [
+       517,
+       493,
+       1
+      ],
+      "5": [
+       129,
+       125,
+       0
+      ],
+      "6": [
+       16,
+       13,
+       0
+      ],
+      "7": [
+       6,
+       4,
+       2
+      ]
+     }
+    },
+    "Columba -a best": {
+     "correct": 17181,
+     "misplaced_tie": 816,
+     "unmapped": 3,
+     "random_unmapped": 2000,
+     "by_k": {
+      "0": [
+       5384,
+       5149,
+       0
+      ],
+      "1": [
+       6506,
+       6222,
+       0
+      ],
+      "2": [
+       3895,
+       3712,
+       0
+      ],
+      "3": [
+       1547,
+       1462,
+       0
+      ],
+      "4": [
+       517,
+       494,
+       1
+      ],
+      "5": [
+       129,
+       125,
+       0
+      ],
+      "6": [
+       16,
+       13,
+       0
+      ],
+      "7": [
+       6,
+       4,
+       2
+      ]
+     }
+    }
+   },
+   "examples": []
+  }
+ },
+ "score": {
+  "bwa-mem/k4": {
+   "k": 4,
+   "scheme": "bwa-mem",
+   "missing_runs": [],
+   "batmis1": {
+    "first_records": 17753,
+    "first_as_differs": 0,
+    "first_not_locus_optimum": 0,
+    "first_over_k_edits": 1,
+    "all_records": 22629,
+    "all_as_differs": 0,
+    "all_not_locus_optimum": 0,
+    "all_over_k_edits": 4
+   },
+   "columba": {
+    "equal": 17753,
+    "no_hit": 2247
+   },
+   "tools": {
+    "BWA-MEM end-to-end (-L 10000)": {
+     "records_end_to_end": 18000,
+     "as_differs": 1373,
+     "not_locus_optimum": 0,
+     "equal": 17753,
+     "only_tool_beyond_k": 247,
+     "both_unmapped": 2000
+    },
+    "BWA-MEM default": {
+     "records_end_to_end": 17898,
+     "as_differs": 1271,
+     "not_locus_optimum": 0,
+     "records_clipped": 102,
+     "equal": 17753,
+     "only_tool_beyond_k": 247,
+     "compared_clipped": 93,
+     "both_unmapped": 2000
+    }
+   },
+   "all_hits": {
+    "BWA-MEM end-to-end -a": {
+     "batmis1_loci": 22629,
+     "tool_loci_within_k": 21693,
+     "missed_by_batmis1": {},
+     "missed_by_tool": {
+      "unexplained": 932,
+      "overlapping": 4
+     }
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 16949,
+     "misplaced": 804,
+     "unmapped": 247,
+     "random_unmapped": 2000
+    },
+    "BWA-MEM end-to-end (-L 10000)": {
+     "correct": 17175,
+     "misplaced_mapq_le_1": 825,
+     "random_unmapped": 2000
+    },
+    "BWA-MEM default": {
+     "correct": 17175,
+     "misplaced_mapq_le_1": 825,
+     "random_unmapped": 2000
+    }
+   },
+   "examples": []
+  },
+  "bwa-mem/k7": {
+   "k": 7,
+   "scheme": "bwa-mem",
+   "missing_runs": [],
+   "batmis1": {
+    "first_records": 17997,
+    "first_as_differs": 0,
+    "first_not_locus_optimum": 0,
+    "first_over_k_edits": 0,
+    "all_records": 28628,
+    "all_as_differs": 0,
+    "all_not_locus_optimum": 1,
+    "all_over_k_edits": 39
+   },
+   "columba": {
+    "equal": 17997,
+    "no_hit": 2003
+   },
+   "tools": {
+    "BWA-MEM end-to-end (-L 10000)": {
+     "records_end_to_end": 18000,
+     "as_differs": 1373,
+     "not_locus_optimum": 0,
+     "equal": 17997,
+     "only_tool_beyond_k": 3,
+     "both_unmapped": 2000
+    },
+    "BWA-MEM default": {
+     "records_end_to_end": 17898,
+     "as_differs": 1271,
+     "not_locus_optimum": 0,
+     "records_clipped": 102,
+     "equal": 17997,
+     "compared_clipped": 102,
+     "only_tool_beyond_k": 3,
+     "both_unmapped": 2000
+    }
+   },
+   "all_hits": {
+    "BWA-MEM end-to-end -a": {
+     "batmis1_loci": 28628,
+     "tool_loci_within_k": 23031,
+     "missed_by_batmis1": {},
+     "missed_by_tool": {
+      "unexplained": 5573,
+      "overlapping": 24
+     }
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 17184,
+     "misplaced": 813,
+     "unmapped": 3,
+     "random_unmapped": 2000
+    },
+    "BWA-MEM end-to-end (-L 10000)": {
+     "correct": 17175,
+     "misplaced_mapq_le_1": 825,
+     "random_unmapped": 2000
+    },
+    "BWA-MEM default": {
+     "correct": 17175,
+     "misplaced_mapq_le_1": 825,
+     "random_unmapped": 2000
+    }
+   },
+   "examples": []
+  },
+  "bowtie2/k4": {
+   "k": 4,
+   "scheme": "bowtie2",
+   "missing_runs": [],
+   "batmis1": {
+    "first_records": 17753,
+    "first_as_differs": 0,
+    "first_not_locus_optimum": 0,
+    "first_over_k_edits": 0,
+    "all_records": 22629,
+    "all_as_differs": 0,
+    "all_not_locus_optimum": 0,
+    "all_over_k_edits": 2
+   },
+   "columba": {
+    "equal": 17753,
+    "no_hit": 2247
+   },
+   "tools": {
+    "Bowtie 2 --sensitive, matched": {
+     "records_end_to_end": 17996,
+     "as_differs": 0,
+     "not_locus_optimum": 3,
+     "equal": 17742,
+     "only_tool_beyond_k": 246,
+     "only_batmis1": 3,
+     "batmis1_higher_tool_worse_locus": 6,
+     "batmis1_higher_tool_suboptimal_alignment": 2,
+     "both_unmapped": 2001
+    },
+    "Bowtie 2 --very-sensitive, matched": {
+     "records_end_to_end": 18000,
+     "as_differs": 0,
+     "not_locus_optimum": 3,
+     "equal": 17747,
+     "only_tool_beyond_k": 247,
+     "batmis1_higher_tool_worse_locus": 4,
+     "batmis1_higher_tool_suboptimal_alignment": 2,
+     "both_unmapped": 2000
+    },
+    "Bowtie 2 --sensitive, default": {
+     "records_end_to_end": 17996,
+     "as_differs": 0,
+     "not_locus_optimum": 66,
+     "equal": 17680,
+     "only_tool_beyond_k": 246,
+     "batmis1_higher_tool_suboptimal_alignment": 64,
+     "only_batmis1": 3,
+     "batmis1_higher_tool_worse_locus": 6,
+     "both_unmapped": 2001
+    },
+    "Bowtie 2 --very-sensitive, default": {
+     "records_end_to_end": 18000,
+     "as_differs": 0,
+     "not_locus_optimum": 66,
+     "equal": 17685,
+     "only_tool_beyond_k": 247,
+     "batmis1_higher_tool_suboptimal_alignment": 64,
+     "batmis1_higher_tool_worse_locus": 4,
+     "both_unmapped": 2000
+    }
+   },
+   "all_hits": {
+    "Bowtie 2 --sensitive -k 100, matched": {
+     "batmis1_loci": 22629,
+     "tool_loci_within_k": 22530,
+     "missed_by_batmis1": {},
+     "missed_by_tool": {
+      "unexplained": 99
+     }
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 16949,
+     "misplaced": 804,
+     "unmapped": 247,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --sensitive, matched": {
+     "correct": 17200,
+     "misplaced_mapq_le_1": 792,
+     "unmapped": 4,
+     "misplaced": 4,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --very-sensitive, matched": {
+     "correct": 17195,
+     "misplaced_mapq_le_1": 804,
+     "misplaced": 1,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --sensitive, default": {
+     "correct": 17161,
+     "misplaced_mapq_le_1": 831,
+     "unmapped": 4,
+     "misplaced": 4,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --very-sensitive, default": {
+     "correct": 17189,
+     "misplaced_mapq_le_1": 810,
+     "misplaced": 1,
+     "random_unmapped": 2000
+    }
+   },
+   "examples": []
+  },
+  "bowtie2/k7": {
+   "k": 7,
+   "scheme": "bowtie2",
+   "missing_runs": [],
+   "batmis1": {
+    "first_records": 17997,
+    "first_as_differs": 0,
+    "first_not_locus_optimum": 0,
+    "first_over_k_edits": 0,
+    "all_records": 28628,
+    "all_as_differs": 0,
+    "all_not_locus_optimum": 1,
+    "all_over_k_edits": 7
+   },
+   "columba": {
+    "equal": 17997,
+    "no_hit": 2003
+   },
+   "tools": {
+    "Bowtie 2 --sensitive, matched": {
+     "records_end_to_end": 17996,
+     "as_differs": 0,
+     "not_locus_optimum": 3,
+     "equal": 17984,
+     "only_batmis1": 4,
+     "batmis1_higher_tool_worse_locus": 6,
+     "only_tool_beyond_k": 3,
+     "batmis1_higher_tool_suboptimal_alignment": 3,
+     "both_unmapped": 2000
+    },
+    "Bowtie 2 --very-sensitive, matched": {
+     "records_end_to_end": 18000,
+     "as_differs": 0,
+     "not_locus_optimum": 3,
+     "equal": 17990,
+     "batmis1_higher_tool_worse_locus": 4,
+     "only_tool_beyond_k": 3,
+     "batmis1_higher_tool_suboptimal_alignment": 3,
+     "both_unmapped": 2000
+    },
+    "Bowtie 2 --sensitive, default": {
+     "records_end_to_end": 17996,
+     "as_differs": 0,
+     "not_locus_optimum": 66,
+     "equal": 17921,
+     "batmis1_higher_tool_suboptimal_alignment": 66,
+     "only_batmis1": 4,
+     "batmis1_higher_tool_worse_locus": 6,
+     "only_tool_beyond_k": 3,
+     "both_unmapped": 2000
+    },
+    "Bowtie 2 --very-sensitive, default": {
+     "records_end_to_end": 18000,
+     "as_differs": 0,
+     "not_locus_optimum": 66,
+     "equal": 17927,
+     "batmis1_higher_tool_suboptimal_alignment": 66,
+     "batmis1_higher_tool_worse_locus": 4,
+     "only_tool_beyond_k": 3,
+     "both_unmapped": 2000
+    }
+   },
+   "all_hits": {
+    "Bowtie 2 --sensitive -k 100, matched": {
+     "batmis1_loci": 28628,
+     "tool_loci_within_k": 27545,
+     "missed_by_batmis1": {
+      "overlapping": 2
+     },
+     "missed_by_tool": {
+      "unexplained": 1085
+     }
+    }
+   },
+   "origin": {
+    "batmis1 -m 1": {
+     "correct": 17184,
+     "misplaced": 813,
+     "unmapped": 3,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --sensitive, matched": {
+     "correct": 17200,
+     "misplaced_mapq_le_1": 792,
+     "unmapped": 4,
+     "misplaced": 4,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --very-sensitive, matched": {
+     "correct": 17195,
+     "misplaced_mapq_le_1": 804,
+     "misplaced": 1,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --sensitive, default": {
+     "correct": 17161,
+     "misplaced_mapq_le_1": 831,
+     "unmapped": 4,
+     "misplaced": 4,
+     "random_unmapped": 2000
+    },
+    "Bowtie 2 --very-sensitive, default": {
+     "correct": 17189,
+     "misplaced_mapq_le_1": 810,
+     "misplaced": 1,
+     "random_unmapped": 2000
+    }
+   },
+   "examples": []
+  }
+ },
+ "timing": {
+  "batmis1_edit/k2/first": {
+   "map_s": 0.89,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 4.45,
+   "max_rss_mb": 425.7
+  },
+  "batmis1_edit/k2/all": {
+   "map_s": 1.31,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 6.55,
+   "max_rss_mb": 430.0
+  },
+  "batmis1_edit/k4/first": {
+   "map_s": 1.06,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 5.3,
+   "max_rss_mb": 426.7
+  },
+  "batmis1_edit/k4/all": {
+   "map_s": 2.95,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 14.75,
+   "max_rss_mb": 468.5
+  },
+  "batmis1_edit/k7/first": {
+   "map_s": 1.24,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 6.2,
+   "max_rss_mb": 428.1
+  },
+  "batmis1_edit/k7/all": {
+   "map_s": 16.1,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 80.5,
+   "max_rss_mb": 867.7
+  },
+  "columba_edit/k2/all": {
+   "map_s": 5.48,
+   "load_s": 0.26,
+   "reads": 200000,
+   "s_per_million": 27.4,
+   "max_rss_mb": 224.7
+  },
+  "columba_edit/k2/best": {
+   "map_s": 5.42,
+   "load_s": 0.2,
+   "reads": 200000,
+   "s_per_million": 27.1,
+   "max_rss_mb": 220.9
+  },
+  "columba_edit/k4/all": {
+   "map_s": 6.9,
+   "load_s": 0.21,
+   "reads": 200000,
+   "s_per_million": 34.5,
+   "max_rss_mb": 216.7
+  },
+  "columba_edit/k4/best": {
+   "map_s": 5.9,
+   "load_s": 0.21,
+   "reads": 200000,
+   "s_per_million": 29.5,
+   "max_rss_mb": 219.3
+  },
+  "columba_edit/k7/all": {
+   "map_s": 15.82,
+   "load_s": 0.21,
+   "reads": 200000,
+   "s_per_million": 79.1,
+   "max_rss_mb": 216.2
+  },
+  "columba_edit/k7/best": {
+   "map_s": 6.1,
+   "load_s": 0.23,
+   "reads": 200000,
+   "s_per_million": 30.5,
+   "max_rss_mb": 218.8
+  },
+  "batmis1_score_bwa-mem/k4/first": {
+   "map_s": 2.18,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 10.9,
+   "max_rss_mb": 432.2
+  },
+  "batmis1_score_bwa-mem/k4/all": {
+   "map_s": 3.35,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 16.75,
+   "max_rss_mb": 468.5
+  },
+  "batmis1_score_bwa-mem/k7/first": {
+   "map_s": 4.49,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 22.45,
+   "max_rss_mb": 476.0
+  },
+  "batmis1_score_bwa-mem/k7/all": {
+   "map_s": 17.32,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 86.6,
+   "max_rss_mb": 867.7
+  },
+  "batmis1_score_bowtie2/k4/first": {
+   "map_s": 1.87,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 9.35,
+   "max_rss_mb": 430.1
+  },
+  "batmis1_score_bowtie2/k4/all": {
+   "map_s": 3.28,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 16.4,
+   "max_rss_mb": 468.6
+  },
+  "batmis1_score_bowtie2/k7/first": {
+   "map_s": 2.89,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 14.45,
+   "max_rss_mb": 438.8
+  },
+  "batmis1_score_bowtie2/k7/all": {
+   "map_s": 17.82,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 89.1,
+   "max_rss_mb": 867.6
+  },
+  "bwa_mem_matched/k-/first": {
+   "map_s": 24.07,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 120.35,
+   "max_rss_mb": 172.5
+  },
+  "bwa_mem_matched/k-/all": {
+   "map_s": 24.06,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 120.3,
+   "max_rss_mb": 179.9
+  },
+  "bwa_mem_default/k-/first": {
+   "map_s": 22.51,
+   "load_s": 0.03,
+   "reads": 200000,
+   "s_per_million": 112.55,
+   "max_rss_mb": 172.7
+  },
+  "bowtie2_matched_sens/k-/first": {
+   "map_s": 52.84,
+   "load_s": 0.07,
+   "reads": 200000,
+   "s_per_million": 264.2,
+   "max_rss_mb": 62.6
+  },
+  "bowtie2_matched_sens/k-/all": {
+   "map_s": 517.0,
+   "load_s": 0.06,
+   "reads": 200000,
+   "s_per_million": 2585.0,
+   "max_rss_mb": 69.0
+  },
+  "bowtie2_matched_vsens/k-/first": {
+   "map_s": 65.56,
+   "load_s": 0.06,
+   "reads": 200000,
+   "s_per_million": 327.8,
+   "max_rss_mb": 64.8
+  },
+  "bowtie2_default_sens/k-/first": {
+   "map_s": 45.33,
+   "load_s": 0.06,
+   "reads": 200000,
+   "s_per_million": 226.65,
+   "max_rss_mb": 62.6
+  },
+  "bowtie2_default_vsens/k-/first": {
+   "map_s": 67.11,
+   "load_s": 0.06,
+   "reads": 200000,
+   "s_per_million": 335.55,
+   "max_rss_mb": 64.8
+  }
+ },
+ "not_ok": []
+}

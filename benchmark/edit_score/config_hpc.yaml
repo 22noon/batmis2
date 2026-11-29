@@ -1,0 +1,46 @@
+# edit_score.py on an HPC node (edit_score.sbatch): adds GRCh38 and HG002 against the whole genome,
+# and larger timing sets. Paths may use ${VAR}; relative paths are relative to this directory.
+
+work: ${EDIT_WORK}
+results: results/hpc
+programs:
+  batmis1: ../../src/batmis1
+  bwt_build_index: ../../index/bwt_build_index
+  bwa: ${EDIT_TOOLS}/bin/bwa/bwa
+  bowtie2: ${EDIT_TOOLS}/bin/bowtie2/bowtie2
+  bowtie2_build: ${EDIT_TOOLS}/bin/bowtie2/bowtie2-build
+  columba: ${EDIT_TOOLS}/bin/columba/columba
+  columba_build: ${EDIT_TOOLS}/bin/columba/columba_build
+
+length: 150
+threads: 1
+cpu: 0
+referee_threads: 0
+repeats: 3
+time_limit_s: 21600
+keep_sam: false
+
+edit_k: [1, 2, 3, 4, 5, 6, 7]
+edit_timing_k: [2, 4, 7]
+score_k: [4, 7]
+schemes: [bwa-mem, bowtie2]
+
+genomes:
+  sarscov2: {url: "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_045512.2&rettype=fasta"}
+  ecoli: {url: "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_000913.3&rettype=fasta"}
+  human: {url: "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.gz"}
+  chr21: {from: human, contigs: [chr21]}
+
+read_sets:
+  sim_sarscov2_edits: {genome: sarscov2, simulate: {mode: edits}, correct_reads: 100000, reads: 0, referee_reads: 100000, tests: [edit, score]}
+  sim_ecoli_edits: {genome: ecoli, simulate: {mode: edits}, correct_reads: 100000, reads: 0, referee_reads: 100000, tests: [edit, score]}
+  sim_chr21_edits: {genome: chr21, simulate: {mode: edits}, correct_reads: 20000, reads: 0, referee_reads: 10000, tests: [edit, score]}
+  sim_human_edits: {genome: human, simulate: {mode: edits}, correct_reads: 20000, reads: 0, referee_reads: 0, tests: [edit, score]}
+  sim_ecoli_indel: {genome: ecoli, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 100000, reads: 1000000, referee_reads: 100000, tests: [edit, score]}
+  sim_human_indel: {genome: human, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 20000, reads: 1000000, referee_reads: 0, tests: [edit, score]}
+  real_sarscov2_artic: {genome: sarscov2, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR420/004/ERR4207974/ERR4207974_1.fastq.gz",
+                        correct_reads: 100000, reads: 1000000, referee_reads: 100000, tests: [edit, score]}
+  real_ecoli_mg1655: {genome: ecoli, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR297/098/SRR29746198/SRR29746198_1.fastq.gz",
+                      correct_reads: 100000, reads: 1000000, referee_reads: 100000, tests: [edit, score]}
+  real_hg002: {genome: human, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR153/056/SRR15395856/SRR15395856_1.fastq.gz",
+               correct_reads: 20000, reads: 1000000, referee_reads: 0, tests: [edit, score]}

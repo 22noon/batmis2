@@ -55,6 +55,20 @@ public:
                bam_aux_append(Record, "NH", 'i', sizeof NH, reinterpret_cast<const uint8_t*>(&NH)) == 0 && Add();
     }
 
+    // A gapped record (--edit): its CIGAR, NM (changes) and MD as given; AS:i first when Score
+    // is given (--score: minus the alignment's cost).
+    bool Mapped_Edit(const std::string& Name, uint16_t Flag, int Tid, int64_t Pos, const std::string& Seq,
+                     const std::string& Qual, const std::vector<uint32_t>& Cigar, int Changes, const std::string& MD,
+                     int Records, const int32_t* Score = nullptr) {
+        if (!Set(Name, Flag, Tid, Pos, 255, Cigar.size(), Cigar.data(), Seq, Qual)) return false;
+        const int32_t NM = Changes;
+        const int32_t NH = Records;
+        if (Score && bam_aux_append(Record, "AS", 'i', sizeof *Score, reinterpret_cast<const uint8_t*>(Score)) != 0) return false;
+        return bam_aux_append(Record, "NM", 'i', sizeof NM, reinterpret_cast<const uint8_t*>(&NM)) == 0 &&
+               bam_aux_append(Record, "MD", 'Z', static_cast<int>(MD.size() + 1), reinterpret_cast<const uint8_t*>(MD.c_str())) == 0 &&
+               bam_aux_append(Record, "NH", 'i', sizeof NH, reinterpret_cast<const uint8_t*>(&NH)) == 0 && Add();
+    }
+
     // An unmapped record (FLAG 4): the read as given.
     bool Unmapped(const std::string& Name, const std::string& Seq, const std::string& Qual) {
         return Set(Name, BAM_FUNMAP, -1, -1, 0, 0, nullptr, Seq, Qual) && Add();
