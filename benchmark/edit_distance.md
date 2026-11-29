@@ -785,6 +785,65 @@ These figures are from before the case limits. With them, at `-n 7`:
     lower-scoring first hit to 1 chr21 read per run.
   - **All hits** (`-m 0`): BWA-MEM's search is as before, and output takes 1.6–1.9× as long
     (chr21 `-n 7`: 192 → 373 ms).
+### At most G gaps (`--max-gaps G`, BWA-aln's `-o`): built as an option, no speed gain
+
+- **What it does:** alignments may hold at most G (1–3) gaps, where a gap is one contiguous run
+  of insertions or of deletions. A locus is reported only if it has an alignment within `-n`
+  edits and G gaps. The output alignment is the fewest-edit or, with `--score`, the cheapest
+  one within the gaps.
+- **What it changes** (one gap, BWA-MEM scoring, 20,000 Illumina-like reads):
+  - with 0.1% indels, 150–175 reads become unmapped (their only alignments have two indels),
+    and 8–41 others get a lower best score;
+  - without indels, no read changes;
+  - in all-hits mode, 4–361 secondary loci per run drop, in repeats.
+  - On real Illumina reads, with far fewer indels, the effect should be smaller.
+- **The output side:** `Edit_Align_WFA_G`, the affine furthest-reach aligner with a layer per gap
+  used.
+  - A gap opens from the match state of layer g − 1 into layer g.
+  - A match-state point is dropped when a cheaper cost reached as far on its diagonal with no
+    more gaps.
+  - With unit costs it gives the fewest edits within the gaps (`Fewest_Changes`). That runs only
+    when `Edit_Align_LV`'s alignment has more gaps than allowed.
+- **The search stays unlimited by default:** it finds every locus within `-n`, so every one
+  within G gaps too. The `-m` stop keys keep to the limit:
+  - verified hits use their window's fewest edits (or cost) within the gaps;
+  - range hits whose path has more gaps never count early.
+- **The limited search (`EDIT_GAP_SEARCH=1`), measured:**
+  - The walk drops paths past G gaps (`Gap_Opens`, counted from the recorded changes whatever
+    their order), and the row check counts gaps (`Shift_Search::Search_G`).
+  - To stay exact it needs two changes. The deletion shift (`Del_Shift`) is off, since inside a
+    deletion run it splits one gap in two. And a gap may extend through a matching base, since
+    `Search` branches only at mismatches.
+  - Without them, 1–15 loci per run were lost.
+- **Before building, I counted the work a limit would cut:**
+  - 31–46% of FM nodes on chr21 `-n 7` (`--score` first hit, and all hits) carry two or more gaps;
+  - 12–21% of row checks carry two or more gaps, and 39% one.
+  - That suggested a large gain. It did not come: those paths are cheap dead ends, and the
+    exactness changes add more work than the pruning removes.
+- **Checks** (E. coli and chr21, `-n 4` and `-n 7`, the Illumina-like sets and the 12 stratified
+  classes, against `single_gap.cpp`, a one-gap Gotoh over each unlimited record's window):
+  - loci exact, none missing or extra;
+  - no CIGAR with two gaps;
+  - every AS is the cheapest one-gap alignment, except one tandem-repeat record;
+  - first hits are the best, by edits and by BWA-MEM score, with no read lost;
+  - without `--max-gaps`, output is byte-identical to adbbcec.
+
+| ms, 20,000 reads with indels (search + output) | edit | edit, one gap | `--score` | `--score`, one gap | one gap, limited search |
+|---|---:|---:|---:|---:|---:|
+| E. coli `-n 7`, first hit | 50 + 29 | 74 + 31 | 134 + 70 | 146 + 79 | 151 + 76 |
+| E. coli `-n 7`, all hits | 212 + 36 | 212 + 39 | 213 + 78 | 213 + 85 | 215 + 86 |
+| chr21 `-n 4`, first hit | 65 + 31 | 80 + 31 | 133 + 59 | 138 + 64 | 143 + 63 |
+| chr21 `-n 7`, first hit | 78 + 35 | 112 + 38 | 331 + 97 | 361 + 111 | 374 + 105 |
+| chr21 `-n 7`, all hits | 1369 + 176 | 1549 + 202 | 1557 + 354 | 1509 + 380 | 1575 + 368 |
+
+- **Timing caveat:** measured at load 1.4–2.5; all-hits chr21 times vary by about ±10% between
+  runs.
+- **Where it is slower:** first hit is 3–9% slower with `--score` and 17–48% slower without. The
+  extra time is the per-hit edit count within the gaps that the stop needs.
+- **So it is not the default:** it is an option for BWA-aln-like output, not a speed-up.
+
+### Scoring at alignment time: no DP, and output times
+
 - **No DP in the scoring path:**
   - The cost always comes from the furthest-reach aligners: `Edit_Align_LV`, then `Edit_Align_WFA`.
   - The edit DP (`Edit_Align`) is only the fallback where they cannot run: near the genome's ends,
