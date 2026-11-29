@@ -217,7 +217,7 @@ bool Use_Edit_Same = !std::getenv("EDIT_SAME") || std::atoi(std::getenv("EDIT_SA
 bool Use_Edit_Fails = !std::getenv("EDIT_FAILS") || std::atoi(std::getenv("EDIT_FAILS")) != 0;
 // --edit: a windowed extension's row check keeps its case's window counts (EDIT_CAPS=0: off, for measuring).
 bool Use_Edit_Caps = !std::getenv("EDIT_CAPS") || std::atoi(std::getenv("EDIT_CAPS")) != 0;
-// --edit: SA intervals of reference N runs (Setup_N_Rows): c^T for output's ranges (N_Rows,
+// SA intervals of reference N runs (Setup_N_Rows, --edit and Hamming): c^T for output's ranges (N_Rows,
 // N_Rows_Drop) and c^M for the search's nodes (N_Search, N_Search_Prune); [0] revfmi, [1] fwfmi.
 struct N_Rows_Interval {
     unsigned long Start = 0, End = 0;
@@ -225,8 +225,13 @@ struct N_Rows_Interval {
 N_Rows_Interval N_Rows[2], N_Search[2];
 bool N_Rows_Drop = false, N_Search_Prune = false;
 int N_Search_Length = 0;  // M
-// --edit: whether an extension node's range (in Fmi) lies inside the N-run interval (N_Search).
+// Whether an extension node's range (in Fmi) lies inside the N-run interval (N_Search).
+// Only a wide range is looked at: a node inside the N runs keeps millions of rows (the runs' c^M
+// windows), while almost every node of an ordinary extension has a few, and those then cost
+// one compare of what the pop has just loaded. Pruning fewer nodes stays exact.
+constexpr unsigned long N_SEARCH_MIN_ROWS = 1024;
 inline bool In_N_Search(const SARange& R, const ActiveBWT* Fmi) {
+    if (__builtin_expect(R.End - R.Start < N_SEARCH_MIN_ROWS, 1)) return false;
     if (!N_Search_Prune || R.Skip || !R.Start) return false;
     const N_Rows_Interval& I = N_Search[Fmi == revfmi ? 0 : 1];
     return R.Start >= I.Start && R.End <= I.End;
@@ -2599,6 +2604,7 @@ inline bool Mm_Extend_Step(Mm_Lane& L) {
             SARange Range = L.Stack.back();
             L.Stack.pop_back();
             if (Use_Edit) return Edit_Node(L, Range, false);
+            if (In_N_Search(Range, L.Fmi)) return false;  // inside N runs: nothing to report (N_Search_Prune)
             if (Range.End == Range.Start || Range.Skip) {
                 L.Cur = Range;
                 if (Mm_Single_Enter(L)) return true;
@@ -2782,6 +2788,7 @@ inline bool Mm_Window_Step(Mm_Lane& L) {
             SARange Range = L.Stack.back();
             L.Stack.pop_back();
             if (Use_Edit) return Edit_Node(L, Range, true);
+            if (In_N_Search(Range, L.Fmi)) return false;  // inside N runs: nothing to report (N_Search_Prune)
             if (Range.End == Range.Start || Range.Skip) {
                 L.Cur = Range;
                 if (Mm_Single_Enter(L)) return true;
@@ -4250,7 +4257,7 @@ void Sam_Candidates(const ForwardResults* const Res[2], const Hit_Stage* const S
 // row (Track_Pos).
 inline bool Hit_Has_Pos(const SARange& hit) { return hit.Skip && (Use_Ref || Track_Pos) && hit.Pos != NO_POS; }
 
-// --edit: the SA rows of reference N runs. The index stores an N as one base c (C); a read
+// The SA rows of reference N runs (--edit and Hamming, SAM/BAM output). The index stores an N as one base c (C); a read
 // near a homopolymer of it (poly-G or poly-C, a common two-colour artifact) matches every
 // base of the N runs, in a range of millions of rows per gap and index direction, none of
 // which can be reported (Genome_Map::Place refuses an alignment over an N): decoding and
@@ -4264,8 +4271,9 @@ inline bool Hit_Has_Pos(const SARange& hit) { return hit.Skip && (Use_Ref || Tra
 // whose range lies inside the SA interval of c^M has just matched c^M, and every occurrence
 // of its string, so every alignment through it, covers an N: nothing it leads to can be
 // reported. A read with a poly-G tail otherwise walks the N runs edit by edit, round after
-// round (HG002 against chr21: 30x the search of the other reads).
-// EDIT_N_ROWS=0 keeps them (for measuring).
+// round (HG002 against chr21: 30x the search of the other reads; Hamming 3x). Hamming: T is
+// the read length, and a hit over N, never written, no longer counts toward -m either.
+// EDIT_N_ROWS=0 keeps them, in both modes (for measuring).
 void Setup_N_Rows(const Genome_Map& M, int T) {
     N_Rows_Drop = N_Search_Prune = false;
     if ((std::getenv("EDIT_N_ROWS") && std::atoi(std::getenv("EDIT_N_ROWS")) == 0) || T < 1 || !M.N_Run_Count() || !Use_Ref)
@@ -5273,7 +5281,7 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
             }
             const auto tableStart = Clock::now();
             Build_Tables(revfmi);
-            if (Use_Edit && sam) Setup_N_Rows(sam->Map, STRINGLENGTH - Edit_Limit);
+            if (sam) Setup_N_Rows(sam->Map, STRINGLENGTH - (Use_Edit ? Edit_Limit : 0));
             tableSeconds = std::chrono::duration<double>(Clock::now() - tableStart).count();
             tableBuildSeconds += tableSeconds;
             initialized = true;
@@ -5369,7 +5377,7 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
                             if (found[at] && ranges[at].Start) candidates[j].push_back({0, static_cast<int>(s), &ranges[at], false});
                         }
                     }
-                    if (Use_Edit && N_Rows_Drop)  // ranges wholly in N runs: none can be reported
+                    if (N_Rows_Drop)  // ranges wholly in N runs: none can be reported
                         candidates[j].erase(std::remove_if(candidates[j].begin(), candidates[j].end(), In_N_Rows), candidates[j].end());
                     decodeBegin[j] = values;
                     p.origins.clear();

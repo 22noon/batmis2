@@ -976,8 +976,15 @@ These figures are from before the case limits. With them, at `-n 7`:
       - **HG002 20k, `-n 7 -m 0`:** 4.65 s → 1.12 s (Columba all: 1.01 s).
       - **HG002 20k, `-n 4`:** about 4× faster.
       - **Output:** byte-identical. Columba is 71/72, and the mismatch suites and `make test` pass.
-    - **Hamming mode** has the same weakness, milder (0.34 s against 0.11 s on those reads). It is
-      left alone: there, hits over an N count toward `-m` by design.
+    - **Hamming mode had the same weakness, milder.** It is closed the same way.
+      - **HG002 20k, `-n 7 -m 0`:** the poly-G-tail reads went from search 0.336 s to 0.019 s,
+        and the whole set from search 0.772 s to 0.436 s and output 0.333 s to 0.011 s.
+      - **Unchanged output:** byte-identical at `-n 1` to `-n 7`, `-m 0` and `-m 1`, and the 6
+        mismatch suites pass.
+      - **Ordinary reads:** within noise, −0.6% to +1.1% over 9 runs on chr21. Only ranges of
+        at least 1,024 rows are checked (`N_SEARCH_MIN_ROWS`). An ungated check cost 2% at `-n 7`.
+      - **`-m` counting:** a hit over an N no longer counts toward `-m`. It never did on these
+        reads' output.
 - **Found 2: genome ends (SARS-CoV-2, its 3′ poly-A end):**
   - **A missed locus:** one read hangs one base past the genome end. It is missed at `-n 1`
     (Columba finds it) and found at `-n 2`.
