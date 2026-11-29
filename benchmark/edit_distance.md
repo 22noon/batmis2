@@ -924,6 +924,50 @@ These figures are from before the case limits. With them, at `-n 7`:
     also misplaced by bwa mem). The rest are equally good copies picked differently.
 - **Scratch tools:** `scratchpad/edit/vs_tools/run.sh`, `hits.py`.
 
+### Test suite: `benchmark/edit_score/`
+
+- **What it is:** the standalone suite (README there). It runs:
+  - `--edit` against Columba and a brute-force referee (bit-parallel Myers over the whole genome);
+  - `--score` against BWA-MEM and Bowtie 2, both score-matched and at their defaults, and against
+    the best score at Columba's loci;
+  - on 150 bp simulated reads (exact edits per read; Illumina-like with indels) and real reads
+    (ARTIC SARS-CoV-2, E. coli SRR29746198, HG002).
+- **Rescoring:** every record of every tool is rescored against the genome.
+- **Results:** the workstation pilot is in `benchmark/edit_score/results/workstation/report.md`.
+- **Passes on the E. coli and chr21 simulated sets, ARTIC and real E. coli, K = 1–7:**
+  - every referee locus is found, except tandem-repeat overlaps that Columba also merges;
+  - no record is over K, and every first hit has the fewest edits;
+  - `--score -m 1` equals the best score at Columba's loci;
+  - no read is better placed by BWA-MEM or Bowtie 2 within the edit budget.
+- **Found 1: poly-G reads stall `--edit`.**
+  - **The read:** HG002 read SRR15395856.8616, 148 Gs out of 150 bases, a NovaSeq two-colour
+    artifact, makes `--edit -n 3 -m 0` against chr21 run for over an hour.
+  - **Pure poly-G:** a pure 150 bp poly-G read hangs `-n 2` and above, with `-m 0` and `-m 1`, and
+    with `--score`. Poly-A does not.
+  - **Unaffected:** the referee, Columba and Hamming `-n 3 -m 0` finish that read in about a second.
+  - **Where the time goes:** output (`Encode_Sam_Edit`), not the search. It ends with 0 records.
+  - **In the pilot:** these HG002 runs hit the 10-minute limit, and HG002 `-m 1 -n 7` is
+    3.6× slower than Columba best.
+- **Found 2: genome ends (SARS-CoV-2, its 3′ poly-A end):**
+  - **A missed locus:** one read hangs one base past the genome end. It is missed at `-n 1`
+    (Columba finds it) and found at `-n 2`.
+  - **Scores below the best:** 1–3 reads per K score below the best alignment at their locus.
+    Near genome ends the edit DP fallback is scored from its CIGAR, not by the WFA.
+- **Tools' own scores:**
+  - **BWA-MEM's AS** is its local extension's best, which can exceed its printed CIGAR's
+    end-to-end score.
+  - **Bowtie 2's default `--gbar 4`** keeps gaps away from read ends, so its alignments are not
+    always the best at their locus. The matched runs use `--gbar 1`.
+- **Time:** s per million reads, one thread, `-n 7`.
+
+| set | `--edit -m 1` | `--edit -m 0` | `--score -m 1` | Columba best | Columba all | BWA-MEM | Bowtie 2 `--sensitive` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| real E. coli | 3.2 | 13.3 | 4.4 | 5.8 | 28.3 | 25.3 | 95.3 |
+| real ARTIC | 2.7 | 8.5 | 3.4 | 3.4 | 18.5 | 13.5 | 72.2 |
+| E. coli indels | 4.6 | 13.1 | 11.1 | 12.8 | 29.8 | 37.9 | 101.7 |
+| chr21 indels | 6.2 | 80.5 | 22.5 | 30.5 | 79.1 | 112.6 | 226.7 |
+| HG002 on chr21 | 271.8 | timeout | timeout | 74.9 | 54.1 | 253.7 | 152.9 |
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
