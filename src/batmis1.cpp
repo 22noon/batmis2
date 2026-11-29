@@ -217,6 +217,20 @@ bool Use_Edit_Same = !std::getenv("EDIT_SAME") || std::atoi(std::getenv("EDIT_SA
 bool Use_Edit_Fails = !std::getenv("EDIT_FAILS") || std::atoi(std::getenv("EDIT_FAILS")) != 0;
 // --edit: a windowed extension's row check keeps its case's window counts (EDIT_CAPS=0: off, for measuring).
 bool Use_Edit_Caps = !std::getenv("EDIT_CAPS") || std::atoi(std::getenv("EDIT_CAPS")) != 0;
+// --edit: SA intervals of reference N runs (Setup_N_Rows): c^T for output's ranges (N_Rows,
+// N_Rows_Drop) and c^M for the search's nodes (N_Search, N_Search_Prune); [0] revfmi, [1] fwfmi.
+struct N_Rows_Interval {
+    unsigned long Start = 0, End = 0;
+};
+N_Rows_Interval N_Rows[2], N_Search[2];
+bool N_Rows_Drop = false, N_Search_Prune = false;
+int N_Search_Length = 0;  // M
+// --edit: whether an extension node's range (in Fmi) lies inside the N-run interval (N_Search).
+inline bool In_N_Search(const SARange& R, const ActiveBWT* Fmi) {
+    if (!N_Search_Prune || R.Skip || !R.Start) return false;
+    const N_Rows_Interval& I = N_Search[Fmi == revfmi ? 0 : 1];
+    return R.Start >= I.Start && R.End <= I.End;
+}
 // --edit: a row a hand-on step finishes is aligned whole, so every hit's count is its whole
 // read's (Edit_Verify). On with a hit limit (-m > 0), where a partial count can lose the read;
 // off for all hits (-m 0), where output realigns anyway and it costs 1-8%. EDIT_FULL=0/1 forces it.
@@ -2482,6 +2496,9 @@ inline bool Edit_Node(Mm_Lane& L, SARange Range, bool Window) {
         L.Sub = MM_LOCATED;
         return false;
     }
+    // A node that has just matched c^M lies over N runs at every occurrence (N_Search_Prune):
+    // nothing it leads to can be reported.
+    if (In_N_Search(Range, L.Fmi)) return false;
     // A range of a few rows is as many loci: each row is checked as a single row. Under
     // edits such ranges branch on for long without narrowing (benchmark/edit_distance.md:
     // most nodes at -n 7 have 2-16 rows). Repeat-rich genomes prefer a lower limit, where
@@ -4242,16 +4259,16 @@ inline bool Hit_Has_Pos(const SARange& hit) { return hit.Skip && (Use_Ref || Tra
 // of a range inside it starts a c^T window. When no c^T window of the genome is free of N
 // (N_Rows_Drop), every such row lies over an N, so the range is dropped before decoding. A
 // reportable alignment never needs one: the row that found it starts an N-free c^T window.
+// The search prunes the same way (N_Search_Prune): M is the shortest run with no N-free c^M
+// window. An extension's range stands for its newest bases first (backward search), so a node
+// whose range lies inside the SA interval of c^M has just matched c^M, and every occurrence
+// of its string, so every alignment through it, covers an N: nothing it leads to can be
+// reported. A read with a poly-G tail otherwise walks the N runs edit by edit, round after
+// round (HG002 against chr21: 30x the search of the other reads).
 // EDIT_N_ROWS=0 keeps them (for measuring).
-struct N_Rows_Interval {
-    unsigned long Start = 0, End = 0;
-};
-N_Rows_Interval N_Rows[2];
-bool N_Rows_Drop = false;
-
 void Setup_N_Rows(const Genome_Map& M, int T) {
-    N_Rows_Drop = false;
-    if ((std::getenv("EDIT_N_ROWS") && std::atoi(std::getenv("EDIT_N_ROWS")) == 0) || T < 16 || !M.N_Run_Count() || !Use_Ref)
+    N_Rows_Drop = N_Search_Prune = false;
+    if ((std::getenv("EDIT_N_ROWS") && std::atoi(std::getenv("EDIT_N_ROWS")) == 0) || T < 1 || !M.N_Run_Count() || !Use_Ref)
         return;
     const unsigned long Len = Text_Length;
     const unsigned c = Ref_Base(M.N_Run_Start(0));
@@ -4269,37 +4286,60 @@ void Setup_N_Rows(const Genome_Map& M, int T) {
                 g++;
             }
         }
-    // The c^T windows that touch an N: in each maximal run of c around N runs, all its
-    // windows less those inside its N-free stretches.
-    unsigned long Touching = 0;
-    const auto Windows = [&](unsigned long n) { return n >= static_cast<unsigned long>(T) ? n - T + 1 : 0; };
+    // The maximal runs of c around N runs, each as its length and its N-free stretches. The c^m
+    // windows that touch an N: in each such run all its windows, less those inside a stretch.
+    std::vector<unsigned long> Run_Len, Free_Len;
+    std::vector<std::size_t> Free_Of;  // Free_Len index where run r's stretches start
     for (std::size_t i = 0; i < M.N_Run_Count();) {
         unsigned long A = M.N_Run_Start(i), B = M.N_Run_End(i);
         while (A > 0 && Is_C(A - 1)) A--;
         while (B < Len && Is_C(B)) B++;
-        unsigned long Free = 0, At = A;
+        Run_Len.push_back(B - A);
+        Free_Of.push_back(Free_Len.size());
+        unsigned long At = A;
         for (; i < M.N_Run_Count() && M.N_Run_Start(i) < B; i++) {
-            Free += Windows(M.N_Run_Start(i) - At);
+            Free_Len.push_back(M.N_Run_Start(i) - At);
             At = M.N_Run_End(i);
         }
-        Free += Windows(B - At);
-        Touching += Windows(B - A) - Free;
+        Free_Len.push_back(B - At);
     }
-    // Every c^T window of the text, from its SA interval (the same size in both indexes).
-    unsigned long Total[2] = {0, 0};
+    auto Touching = [&](unsigned long m) {
+        const auto Windows = [m](unsigned long n) { return n >= m ? n - m + 1 : 0; };
+        unsigned long T_All = 0, T_Free = 0;
+        for (unsigned long n : Run_Len) T_All += Windows(n);
+        for (unsigned long n : Free_Len) T_Free += Windows(n);
+        return T_All - T_Free;
+    };
+    // Every c^m window of the text, from its SA interval (the same size in both indexes), for
+    // m = 1, 2, ...: M is the first m with none free of N; then c^T for output.
     ActiveBWT* const Fmi[2] = {revfmi, fwfmi};
-    for (int k = 0; k < 2; k++) {
-        if (!Fmi[k]) continue;
-        const Range R = InitialBaseRange(Fmi[k], static_cast<int>(c));
-        unsigned long s = R.Start, e = R.End;
-        for (int t = 1; t < T && s; t++) Get_SARange(c, s, e, Fmi[k]);
-        if (!s) return;  // no c^T window at all: nothing to drop
-        N_Rows[k] = {s, e};
-        Total[k] = e - s + 1;
+    unsigned long s[2] = {0, 0}, e[2] = {0, 0};
+    for (int k = 0; k < 2; k++)
+        if (Fmi[k]) {
+            const Range R = InitialBaseRange(Fmi[k], static_cast<int>(c));
+            s[k] = R.Start, e[k] = R.End;
+        }
+    const int Last = std::max(T, 4096);
+    for (int m = 1; m <= Last; m++) {
+        if (m > 1)
+            for (int k = 0; k < 2; k++)
+                if (Fmi[k] && s[k]) Get_SARange(c, s[k], e[k], Fmi[k]);
+        if (!s[0] || (fwfmi && !s[1])) return;  // no c^m window at all: nothing left to prune
+        const unsigned long Total = e[0] - s[0] + 1;
+        if (fwfmi && e[1] - s[1] + 1 != Total) return;
+        if (!N_Search_Prune && Total == Touching(static_cast<unsigned long>(m))) {
+            N_Search_Prune = true;
+            N_Search_Length = m;
+            for (int k = 0; k < 2; k++) N_Search[k] = {s[k], e[k]};
+        }
+        if (m == T && N_Search_Prune) {  // no N-free c^M window, so none of c^T either
+            N_Rows_Drop = true;
+            for (int k = 0; k < 2; k++) N_Rows[k] = {s[k], e[k]};
+        }
+        if (N_Search_Prune && m >= T) return;
     }
-    if (fwfmi && Total[0] != Total[1]) return;
-    N_Rows_Drop = Total[0] == Touching;
 }
+
 
 // Whether candidate C's rows all lie in N runs (N_Rows_Drop).
 inline bool In_N_Rows(const Sam_Candidate& C) {
