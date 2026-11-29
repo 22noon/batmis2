@@ -1005,6 +1005,38 @@ These figures are from before the case limits. With them, at `-n 7`:
 | chr21 indels | 6.2 | 80.5 | 22.5 | 30.5 | 79.1 | 112.6 | 226.7 |
 | HG002 on chr21 | 62.6 | 83.5 | 91.2 | 74.9 | 54.1 | 253.7 | 152.9 |
 
+### Merging into master: Hamming speed and batmis2
+
+- **The rule:** the merge into master was to go ahead only if `--edit` did not slow mismatch-only
+  (Hamming) mapping; else `batmis_lev1`/`batmis_lev2` would be separate binaries.
+- **Before:** Hamming mode on the branch was 3–5% slower than master's batmis1 on every set, `-n 0`
+  included (no edit code runs there). The fix (f528337) had three parts:
+  - **`SARange` back to 56 bytes.** `-n` is at most 7, so `MAX_MISMATCHES_BOUND` = 8, and
+    `Mismatch_Char` / `Edit_Type` take 16 bits each.
+  - **The 2 KB `Mm_Lane::Later`** and the other edit state are cleared only under `--edit`.
+  - **Layout:** the edit members sit at the lane's end, and `Mm_Run`'s round bookkeeping is out
+    of line behind one flag. Instruction counts had been equal (+0.3%) while cycles were +3.3%,
+    so this cost was layout, not work.
+- **batmis2** (5355c2a) took batmis1's changes by a three-way merge (3 conflicts, both sides kept).
+  The edit branches carry `Other_Start`, `Switched_Range` keeps the seed's edit fields, and its
+  `SARange` stays 72 bytes.
+- **Checks:**
+  - batmis2 `--edit` output is byte-identical to batmis1 `--edit` (32 runs);
+  - `BATMIS2_VERIFY` checked 1.2M `Other_Start` values in edit mode and 2.5M in Hamming mode, with
+    no failure;
+  - Hamming output is identical to master in both mappers (6 suites, HG002 `-n 1..7`).
+
+| Hamming, median of 5 alternating runs, one core | batmis1 vs master | batmis2 vs master |
+|---|---|---|
+| E. coli 150 bp (realistic, u4, random), K 0–7, `-m 0/1` | −1.5 to +2.4% | −0.3 to −4.2% |
+| chr21 (realistic; check sets 40, 100, 150 bp) | −3.4 to +1.2% | −0.1 to −5.6% |
+| HG002 against chr21 (poly-G tails, the N-run fix) | −15 to −75% | −15 to −72% |
+
+- **batmis2 `--edit` against batmis1 `--edit`:** 3–12% slower. That is about the gap between the
+  two mappers in Hamming mode (master's batmis2 is 10–15% slower than batmis1 on these sets).
+- **The decision:** one binary each. Hamming is at master's speed, so no separate
+  `batmis_lev1`/`batmis_lev2`.
+
 ## Not done yet
 
 - **`-m 1`:** not checked yet.
