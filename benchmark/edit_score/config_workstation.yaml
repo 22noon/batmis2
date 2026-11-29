@@ -1,0 +1,54 @@
+# edit_score.py on a workstation: SARS-CoV-2, E. coli and chr21, 150 bp, small read sets.
+# Paths may use ${VAR}; relative paths are relative to this directory.
+#   EDIT_WORK   genomes, indexes, reads, truth, runs (needs a few GB)
+#   EDIT_TOOLS  the PREFIX of benchmark/paper/build_tools.sh (bin/bwa/bwa, bin/bowtie2/..., bin/columba/...)
+
+work: ${EDIT_WORK}
+results: results/workstation
+programs:
+  batmis1: ../../src/batmis1
+  bwt_build_index: ../../index/bwt_build_index
+  bwa: ${EDIT_TOOLS}/bin/bwa/bwa
+  bowtie2: ${EDIT_TOOLS}/bin/bowtie2/bowtie2
+  bowtie2_build: ${EDIT_TOOLS}/bin/bowtie2/bowtie2-build
+  columba: ${EDIT_TOOLS}/bin/columba/columba
+  columba_build: ${EDIT_TOOLS}/bin/columba/columba_build
+
+length: 150
+threads: 1               # mapping threads (timing is one core: runs are pinned with taskset when set)
+cpu: 2                   # taskset core for every mapping run; empty: not pinned
+referee_threads: 0       # brute_edit OpenMP threads (0: all cores)
+repeats: 3               # timed repeats; time = best of them minus the best one-read run
+time_limit_s: 600          # a run over this is a timeout; that tool and mode is skipped at larger K
+keep_sam: false
+
+edit_k: [1, 2, 3, 4, 5, 6, 7]      # Levenshtein correctness
+edit_timing_k: [2, 4, 7]
+score_k: [4, 7]                    # score correctness and timing
+schemes: [bwa-mem, bowtie2]        # batmis1 --score schemes; each is compared with its own tool
+
+genomes:
+  sarscov2: {url: "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_045512.2&rettype=fasta"}
+  ecoli: {url: "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_000913.3&rettype=fasta"}
+  human: {url: "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.gz",
+          index: false}       # only the source of chr21 here
+  chr21: {from: human, contigs: [chr21]}
+
+# Read sets. simulate: arguments of benchmark/paper/simulate_reads.py (10% random reads);
+# url: a real run's R1, trimmed to `length`, reads with N dropped (prepare_reads.py).
+#   correct_reads  reads for the correctness runs (simulated: a separate set; real: the first ones)
+#   reads          reads for the timing runs (0: no timing runs)
+#   referee_reads  the first this many correctness reads get the brute-force truth (0: none)
+#   tests          edit (Levenshtein vs Columba), score (vs BWA-MEM, Bowtie 2, Columba)
+read_sets:
+  sim_sarscov2_edits: {genome: sarscov2, simulate: {mode: edits}, correct_reads: 20000, reads: 0, referee_reads: 20000, tests: [edit, score]}
+  sim_ecoli_edits: {genome: ecoli, simulate: {mode: edits}, correct_reads: 20000, reads: 0, referee_reads: 20000, tests: [edit, score]}
+  sim_chr21_edits: {genome: chr21, simulate: {mode: edits}, correct_reads: 5000, reads: 0, referee_reads: 2000, tests: [edit, score]}
+  sim_ecoli_indel: {genome: ecoli, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 20000, reads: 200000, referee_reads: 20000, tests: [edit, score]}
+  sim_chr21_indel: {genome: chr21, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 20000, reads: 200000, referee_reads: 2000, tests: [edit, score]}
+  real_sarscov2_artic: {genome: sarscov2, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR420/004/ERR4207974/ERR4207974_1.fastq.gz",
+                        correct_reads: 20000, reads: 200000, referee_reads: 20000, tests: [edit, score]}
+  real_ecoli_mg1655: {genome: ecoli, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR297/098/SRR29746198/SRR29746198_1.fastq.gz",
+                      correct_reads: 20000, reads: 200000, referee_reads: 20000, tests: [edit, score]}
+  real_hg002_chr21: {genome: chr21, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR153/056/SRR15395856/SRR15395856_1.fastq.gz",
+                     correct_reads: 20000, reads: 200000, referee_reads: 2000, tests: [edit, score]}   # pilot: most reads have no hit on chr21

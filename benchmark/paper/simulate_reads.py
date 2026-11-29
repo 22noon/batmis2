@@ -13,13 +13,19 @@ stratified: read i gets exactly k = i mod (max_k + 1) substitutions, at distinct
 realistic: each base is substituted with a probability that rises linearly along the read
     from 0.1% to 1.5% (an Illumina-like profile); with --indel-rate r, each base is also
     deleted, or followed by an inserted base, with probability r/2 each (approximate group).
+edits: read i gets exactly k = i mod (max_k + 1) edits at distinct read positions, each a
+    substitution, an insertion (a random base before that position) or a deletion (the
+    reference base before that position is skipped), types uniform; from windows of L + 8
+    (max_k <= 7). The read's edit distance to its origin is at most k (an edit can cancel
+    against its neighbours); it tests Levenshtein sensitivity per edit count.
 
 A --random-fraction of the reads are uniform random sequences, which match nowhere at
 small k: they measure the cost of a read without hits.
 
 Read names: sim<i>_k<k>_<contig>_<pos0>_<strand>, where pos0 is the 0-based leftmost
 reference position of the read's window and strand is + or -; random reads are rand<i>.
-For realistic reads k is the number of substitutions (indels are not counted).
+For realistic reads k is the number of substitutions (indels are not counted); for edits
+reads it is the number of edits applied.
 Qualities are all 'I'.
 """
 import argparse, sys
@@ -64,7 +70,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--length", type=int, required=True)
     ap.add_argument("--reads", type=int, required=True)
-    ap.add_argument("--mode", choices=["stratified", "realistic"], required=True)
+    ap.add_argument("--mode", choices=["stratified", "realistic", "edits"], required=True)
     ap.add_argument("--max-k", type=int, default=7)
     ap.add_argument("--random-fraction", type=float, default=0.1)
     ap.add_argument("--indel-rate", type=float, default=0.0)
@@ -72,7 +78,9 @@ def main():
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
     L = a.length
-    window = L + (8 if a.indel_rate > 0 else 0)
+    window = L + (8 if a.indel_rate > 0 or a.mode == "edits" else 0)
+    if a.mode == "edits" and a.max_k > 7:
+        sys.exit("--mode edits: --max-k at most 7 (windows of L + 8)")
 
     names, seqs = read_fasta(a.genome)
     codes = [CODE[np.frombuffer(s, dtype=np.uint8)] for s in seqs]
@@ -101,6 +109,23 @@ def main():
             k = i % (a.max_k + 1)
             where = rng.choice(L, size=k, replace=False)
             r[where] = (r[where] + rng.integers(1, 4, size=k)) % 4
+        elif a.mode == "edits":
+            k = i % (a.max_k + 1)
+            ev = dict(zip(rng.choice(L, size=k, replace=False).tolist(), rng.integers(3, size=k).tolist()))
+            out_bases, j = [], 0
+            for p in range(L):
+                t = ev.get(p, -1)
+                if t == 1:  # insertion: a random base, no reference base used
+                    out_bases.append(int(rng.integers(4)))
+                    continue
+                if t == 2:  # deletion: skip the reference base before this one
+                    j += 1
+                b = int(win[j])
+                if t == 0:
+                    b = (b + int(rng.integers(1, 4))) % 4
+                out_bases.append(b)
+                j += 1
+            r = np.array(out_bases, dtype=np.uint8)
         else:
             out_bases, k, j = [], 0, 0
             while len(out_bases) < L and j < window:
