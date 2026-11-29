@@ -78,6 +78,13 @@ public:
         return true;
     }
 
+    // Whether text [G, E) holds a reference N (stored as some base in the index); E <= text length.
+    bool Covers_N(uint64_t G, uint64_t E) const { return E > G && E <= Total && Has_N(G, E); }
+    // The runs of reference N, in text order: [N_Run_Start(i), N_Run_End(i)).
+    std::size_t N_Run_Count() const { return Run_Starts.size(); }
+    uint64_t N_Run_Start(std::size_t i) const { return Run_Starts[i]; }
+    uint64_t N_Run_End(std::size_t i) const { return Run_Ends[i]; }
+
     // The SAM header's sequences (Tid 0 .. Count() - 1).
     int Count() const { return static_cast<int>(Header.size()); }
     const std::string& Name(int Tid) const { return Names[Header[Tid]]; }

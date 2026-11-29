@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -4232,6 +4233,82 @@ void Sam_Candidates(const ForwardResults* const Res[2], const Hit_Stage* const S
 // row (Track_Pos).
 inline bool Hit_Has_Pos(const SARange& hit) { return hit.Skip && (Use_Ref || Track_Pos) && hit.Pos != NO_POS; }
 
+// --edit: the SA rows of reference N runs. The index stores an N as one base c (C); a read
+// near a homopolymer of it (poly-G or poly-C, a common two-colour artifact) matches every
+// base of the N runs, in a range of millions of rows per gap and index direction, none of
+// which can be reported (Genome_Map::Place refuses an alignment over an N): decoding and
+// aligning them took hours per read. N_Rows[i] is the SA interval of c^T (T = read length
+// - -n, the shortest string a range stands for) in revfmi (i = 0) and fwfmi (1): each row
+// of a range inside it starts a c^T window. When no c^T window of the genome is free of N
+// (N_Rows_Drop), every such row lies over an N, so the range is dropped before decoding. A
+// reportable alignment never needs one: the row that found it starts an N-free c^T window.
+// EDIT_N_ROWS=0 keeps them (for measuring).
+struct N_Rows_Interval {
+    unsigned long Start = 0, End = 0;
+};
+N_Rows_Interval N_Rows[2];
+bool N_Rows_Drop = false;
+
+void Setup_N_Rows(const Genome_Map& M, int T) {
+    N_Rows_Drop = false;
+    if ((std::getenv("EDIT_N_ROWS") && std::atoi(std::getenv("EDIT_N_ROWS")) == 0) || T < 16 || !M.N_Run_Count() || !Use_Ref)
+        return;
+    const unsigned long Len = Text_Length;
+    const unsigned c = Ref_Base(M.N_Run_Start(0));
+    auto Is_C = [&](unsigned long g) { return Ref_Base(g) == c; };
+    // Every N stored as c (checked a word at a time); else nothing is dropped.
+    uint64_t Cw = 0;
+    for (int i = 0; i < 32; i++) Cw = Cw << 2 | c;
+    for (std::size_t i = 0; i < M.N_Run_Count(); i++)
+        for (unsigned long g = M.N_Run_Start(i), e = M.N_Run_End(i); g < e;) {
+            if (g + 64 <= Len && e - g >= 32) {
+                if (Genome_Word(g) != Cw) return;
+                g += 32;
+            } else {
+                if (!Is_C(g)) return;
+                g++;
+            }
+        }
+    // The c^T windows that touch an N: in each maximal run of c around N runs, all its
+    // windows less those inside its N-free stretches.
+    unsigned long Touching = 0;
+    const auto Windows = [&](unsigned long n) { return n >= static_cast<unsigned long>(T) ? n - T + 1 : 0; };
+    for (std::size_t i = 0; i < M.N_Run_Count();) {
+        unsigned long A = M.N_Run_Start(i), B = M.N_Run_End(i);
+        while (A > 0 && Is_C(A - 1)) A--;
+        while (B < Len && Is_C(B)) B++;
+        unsigned long Free = 0, At = A;
+        for (; i < M.N_Run_Count() && M.N_Run_Start(i) < B; i++) {
+            Free += Windows(M.N_Run_Start(i) - At);
+            At = M.N_Run_End(i);
+        }
+        Free += Windows(B - At);
+        Touching += Windows(B - A) - Free;
+    }
+    // Every c^T window of the text, from its SA interval (the same size in both indexes).
+    unsigned long Total[2] = {0, 0};
+    ActiveBWT* const Fmi[2] = {revfmi, fwfmi};
+    for (int k = 0; k < 2; k++) {
+        if (!Fmi[k]) continue;
+        const Range R = InitialBaseRange(Fmi[k], static_cast<int>(c));
+        unsigned long s = R.Start, e = R.End;
+        for (int t = 1; t < T && s; t++) Get_SARange(c, s, e, Fmi[k]);
+        if (!s) return;  // no c^T window at all: nothing to drop
+        N_Rows[k] = {s, e};
+        Total[k] = e - s + 1;
+    }
+    if (fwfmi && Total[0] != Total[1]) return;
+    N_Rows_Drop = Total[0] == Touching;
+}
+
+// Whether candidate C's rows all lie in N runs (N_Rows_Drop).
+inline bool In_N_Rows(const Sam_Candidate& C) {
+    if (!N_Rows_Drop || Hit_Has_Pos(*C.Hit)) return false;
+    const N_Rows_Interval& I = N_Rows[C.Forward_Index ? 1 : 0];
+    const unsigned long Last = C.Hit->Skip ? C.Hit->Start : C.Hit->End;
+    return C.Hit->Start >= I.Start && Last <= I.End;
+}
+
 // The rows Encode_Sam_Read will decode for a read, as decode requests: its candidates'
 // rows in output order, up to MaxHits locations (0: all) counting the ones with a known
 // Pos. Returns the number of values requested (from Values_At on). Origins gets each
@@ -4674,28 +4751,37 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
     Read[1].resize(L);
     for (int i = 0; i < L; i++) Read[1][L - 1 - i] = static_cast<char>(3 - Codes[i]);
     std::size_t Next = 0;
-    static thread_local std::vector<std::pair<long, int>> Seen[2];  // windows aligned (centre, slack)
+    // Windows aligned, by centre (slack), and windows answered gap-free (slack, changes): a later
+    // candidate inside a window aligned could only find the same; inside a gap-free one, with
+    // no fewer own changes, it could only report as many. Ordered by centre, so that only the
+    // windows within the widest slack of a candidate are looked at: a read with very many
+    // candidates (a repeat under -m 0) costs n log n, not n^2.
+    static thread_local std::multimap<long, int> Seen[2];
+    static thread_local std::multimap<long, std::pair<int, int>> Fast[2];
+    int Widest[2] = {0, 0};
     Seen[0].clear();
     Seen[1].clear();
-    uint64_t Packed[2][MAXTAG / 32 + 1];
-    const bool Packable[2] = {Pack_Read(Read[0], Packed[0]), Pack_Read(Read[1], Packed[1])};
-    // Windows answered gap-free (centre, slack, changes): a later candidate inside one, whose
-    // own changes are no fewer, could only report as many.
-    struct Fast_Window {
-        long Centre;
-        int Slack, Changes;
-    };
-    static thread_local std::vector<Fast_Window> Fast[2];
     Fast[0].clear();
     Fast[1].clear();
+    uint64_t Packed[2][MAXTAG / 32 + 1];
+    const bool Packable[2] = {Pack_Read(Read[0], Packed[0]), Pack_Read(Read[1], Packed[1])};
     static thread_local std::vector<char> Ops;
     auto Try = [&](int Strand, long G, int Gap, bool Exact, int Own) {
         const int Need = Edit_Limit + std::abs(Gap) + 1;
-        for (const auto& W : Seen[Strand])
-            if (G - Need >= W.first - W.second && G + Need <= W.first + W.second) return;
         const int Slack = Need + Edit_Limit;
-        for (const auto& W : Fast[Strand])
-            if (Own >= W.Changes && G - Need >= W.Centre - W.Slack && G + Need <= W.Centre + W.Slack) return;
+        // Every alignment of this window (each aligner keeps read base i on a diagonal in
+        // [-K, 2 Slack + K] from G - Slack) covers [G + Slack + K, G - Slack - K + L); with K more
+        // margin either side: when that holds a reference N, no record can come of the window
+        // (Map.Place refuses it), so it is not aligned. A poly-G (poly-C) read matches every
+        // base of a reference N run (stored as C): millions of candidates, none reportable.
+        const long Core_Lo = G + Slack + 2 * Edit_Limit, Core_Hi = G - Slack - 2 * Edit_Limit + L;
+        if (Core_Lo >= 0 && Core_Lo < Core_Hi && S.Map.Covers_N(static_cast<uint64_t>(Core_Lo), static_cast<uint64_t>(Core_Hi)))
+            return;
+        for (auto it = Seen[Strand].lower_bound(G - Widest[Strand]); it != Seen[Strand].end() && it->first <= G + Widest[Strand]; ++it)
+            if (G - Need >= it->first - it->second && G + Need <= it->first + it->second) return;
+        for (auto it = Fast[Strand].lower_bound(G - Widest[Strand]); it != Fast[Strand].end() && it->first <= G + Widest[Strand]; ++it)
+            if (Own >= it->second.second && G - Need >= it->first - it->second.first && G + Need <= it->first + it->second.first) return;
+        Widest[Strand] = std::max(Widest[Strand], Slack);
         Aln A;
         A.Strand = Strand;
         // Without --edit-best, a gap-free candidate whose diagonal has no more mismatches than
@@ -4716,11 +4802,11 @@ unsigned long Encode_Sam_Edit(const Sam_Output& S, Sam_Encoder& E, const std::st
                 A.Start = G;
                 Ops_Cigar_MD(Ops, G, &A.Cigar, &A.MD);
                 All.push_back(std::move(A));
-                Fast[Strand].push_back({G, Slack, H});
+                Fast[Strand].emplace(G, std::make_pair(Slack, H));
                 return;
             }
         }
-        Seen[Strand].push_back({G, Slack});
+        Seen[Strand].emplace(G, Slack);
         // A candidate the search found exact: its best alignment is the window's first exact
         // start, which is the DP's choice too (no changes means no gaps, and ties go to the
         // smallest end). None found (it should not happen): the DP.
@@ -5147,6 +5233,7 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
             }
             const auto tableStart = Clock::now();
             Build_Tables(revfmi);
+            if (Use_Edit && sam) Setup_N_Rows(sam->Map, STRINGLENGTH - Edit_Limit);
             tableSeconds = std::chrono::duration<double>(Clock::now() - tableStart).count();
             tableBuildSeconds += tableSeconds;
             initialized = true;
@@ -5242,6 +5329,8 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
                             if (found[at] && ranges[at].Start) candidates[j].push_back({0, static_cast<int>(s), &ranges[at], false});
                         }
                     }
+                    if (Use_Edit && N_Rows_Drop)  // ranges wholly in N runs: none can be reported
+                        candidates[j].erase(std::remove_if(candidates[j].begin(), candidates[j].end(), In_N_Rows), candidates[j].end());
                     decodeBegin[j] = values;
                     p.origins.clear();
                     decodeCount[j] = Sam_Requests(candidates[j], Use_Edit ? 0 : maxHits, values, p.decodeRequests, p.origins);
