@@ -127,6 +127,22 @@ struct ForwardResults {
     unsigned long hitCount = 0;       // locations in hits
 };
 
+// Empties a list; one that grew past Keep entries also gives its memory back.
+// The lists are reused read after read (Batch_Search's slots, block after block): cleared only,
+// each kept the largest capacity any read in its slot ever needed, so memory grew with the
+// reads mapped (a few KB a read at -n 5 -m 0) instead of staying at one block's needs.
+template <class T>
+inline void Release_Ranges(std::vector<T>& V, std::size_t Keep = 16) {
+    if (V.capacity() > Keep) std::vector<T>().swap(V);
+    else V.clear();
+}
+
+// A lane's list emptied for its next read; one that some read grew past a million ranges is freed.
+inline void Trim_Ranges(std::vector<SARange>& V) {
+    if (V.capacity() > (std::size_t(1) << 20)) std::vector<SARange>().swap(V);
+    else V.clear();
+}
+
 // Each read's result lists for -n 1 to 7 (Res[RL_LISTS]). The stages run in output
 // order and add their hits to RL_HITS; End_Stage tags each with its stage, and keeps
 // the stage's rejects (collected in RL_HITS.mismatches) as its chain's latest round,
@@ -144,6 +160,11 @@ enum Result_List : unsigned {
     RL_LISTS,
     RL_NONE = 0xFF         // End_Stage: drop the rejects
 };
+static_assert(RL_EXACT == 0 && RL_HITS == 1, "output's lists come first: a slot may hold those alone");
+// The lists each read's slot in Batch_Search's Res holds (its stride): all of them by default
+// (the tests compare every list), RL_EXACT and RL_HITS alone when mapping (Run_Batched: output
+// reads only their hits).
+unsigned Slot_Lists = RL_LISTS;
 
 // A mismatch stage's output: the index its ranges are in (F revfmi, B fwfmi) and the
 // mismatch count. Its hits carry its position in the search's table as SARange::Stage.
@@ -1752,6 +1773,12 @@ struct Mm_Lane {
     bool Same_By_Quarter;                // the target is a quarter's, smaller than the half's (statistics)
     bool Same_By_Exact;                  // the target is the exact read's: a seed in neither half (statistics)
     bool Known_Pending;                  // MM_LOCATE located Cur: Known_Add it at MM_LOCATED
+    // The read's result lists while it is searched, strand by strand (RL_LISTS each; Res,
+    // Other.Res and a task's Out point here). The lane's own: reused read after read, they stay
+    // in cache and bounded by the lanes. At the end only RL_EXACT's and RL_HITS's hits, which
+    // output reads, go to the read's slot. In the lane (in cache with it): when Batch_Search
+    // moves a lane (std::swap), the pointers into them are rebased (a heap copy was 1-3% slower).
+    ForwardResults Local[2 * RL_LISTS];
     // --edit's state, last: Hamming steps never touch it, and it is over 2 KB (Later), so it
     // stays off the cache lines of the fields above.
     std::vector<std::pair<long, int>> Edit_Seen[2];  // --edit: windows with a hit (centre, slack) by strand
@@ -3515,6 +3542,13 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
                     Tag_Hits(L.Res, L.Tagged, P->Count);
                     break;
                 }
+            // The slot's lists from the lane's (copied: a slot keeps only what its read needs).
+            ForwardResults* Slot = &(*Res)[Slot_Lists * static_cast<std::size_t>(L.Index)];
+            for (unsigned k = 0; k < Slot_Lists; k++) {
+                Slot[k].hits = L.Res[k].hits;
+                Slot[k].hitCount = L.Res[k].hitCount;
+                if (Slot_Lists == RL_LISTS) Slot[k].mismatches = L.Res[k].mismatches;
+            }
         }
         if (ReadHits) (*ReadHits)[L.Index] = L.ReadHits;
         if (Ranges) {
@@ -3529,15 +3563,15 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
         Finish_Strand(L);
     };
     // Starts a strand: read I's lists, packed read and search state (the active fields).
-    auto Start_Strand = [&](Mm_Lane& L, unsigned I) {
+    auto Start_Strand = [&](Mm_Lane& L, unsigned I, unsigned Strand) {
         L.All = std::string_view(Reads + static_cast<std::size_t>(I) * Len, Len);
         L.Index = I;
-        L.Res = Res ? &(*Res)[MM_LISTS * static_cast<std::size_t>(I)] : nullptr;
+        L.Res = Res ? &L.Local[Strand * RL_LISTS] : nullptr;
         L.Tagged = 0;
         if (L.Res)
-            for (unsigned k = 0; k < MM_LISTS; k++) {
-                L.Res[k].hits.clear();
-                L.Res[k].mismatches.clear();
+            for (unsigned k = 0; k < MM_LISTS; k++) {  // a read's worth (Return_Pooled's cap)
+                Trim_Ranges(L.Res[k].hits);
+                Trim_Ranges(L.Res[k].mismatches);
                 L.Res[k].hitCount = 0;
             }
         L.ReadHits = 0;
@@ -3556,12 +3590,12 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
             L.Two_Strands = false;
             L.Strand = 0;
             if (Two_Strands) {  // the reverse complement first, then swapped out
-                Start_Strand(L, Count + I);
+                Start_Strand(L, Count + I, 1);
                 L.Two_Strands = true;
                 L.Strand = 1;
                 Mm_Set_Strand(L, 0);
             }
-            Start_Strand(L, I);
+            Start_Strand(L, I, 0);
             L.Program = Program;
             L.PC = 0;
             L.InTask = L.Done_Read = false;
@@ -3618,6 +3652,11 @@ void Batch_Search(const char* Reads, unsigned Count, int Len, unsigned B, unsign
             }
             std::swap(L, Lanes[--Active]);  // no reads left: close the gap (keeps the stacks' memory)
             if (L.Switching) L.Tag = std::string_view(L.Patched + L.Patched_At, L.Tag.size());  // the moved lane's own copy
+            {   // pointers into the moved lane's lists: onto its new place
+                ForwardResults* Old = Lanes[Active].Local;
+                auto Rebase = [&](ForwardResults*& P) { if (P >= Old && P < Old + 2 * RL_LISTS) P = L.Local + (P - Old); };
+                Rebase(L.Res); Rebase(L.Other.Res); Rebase(L.Out);
+            }
         }
     }
 }
@@ -5407,6 +5446,11 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
     constexpr unsigned CHUNK = 4096;
 #endif
     const unsigned BLOCK = Threads > 1 ? 2 * Threads * CHUNK : CHUNK;
+    // SAM/BAM output: the rows decoded and encoded at once, at most (a round, below; one read
+    // with more is a round of its own). About 400 bytes of output each: all hits of a block in
+    // repeats at high -n otherwise held tens of GB. BATMIS_OUT_ROWS overrides it (for measuring).
+    const std::size_t Out_Rows = std::getenv("BATMIS_OUT_ROWS") ? std::strtoull(std::getenv("BATMIS_OUT_ROWS"), nullptr, 10)
+                                                                 : std::size_t(2) << 20;
     const unsigned strands = sam && sam->Reverse ? 2 : 1;  // searched copies of each read
 #ifdef BATMAN_BATCH_STATS
     Batch_Stats_Counts* const mainBatch = &Batch_Stats;
@@ -5427,7 +5471,8 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
     std::vector<unsigned> slot(BLOCK);            // its place among the searched reads
     std::vector<SARange> ranges(strands * BLOCK);
     std::vector<unsigned char> found(strands * BLOCK);
-    std::vector<ForwardResults> results(MM_LISTS * strands * BLOCK);  // -n 1 to 5: each read's result lists
+    Slot_Lists = RL_HITS + 1;  // each read keeps RL_EXACT and RL_HITS, what output reads
+    std::vector<ForwardResults> results(Slot_Lists * strands * BLOCK);  // -n 1 to 7: each read's output lists
     std::vector<unsigned long> readHits(strands * BLOCK);
     // SAM/BAM: each read's hits in output order, and the SA rows decoded for them (in its
     // thread's part).
@@ -5539,20 +5584,23 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
 
         const auto outputStart = Clock::now();
         if (sam) {
-            // Each read's hits in output order, the rows to decode for them (Sam_Requests),
-            // all of the part's decoded together (Sa_Decode), then its records, which the
-            // main thread writes part by part.
+            // Each read's hits in output order and the number of rows to decode for them
+            // (Sam_Requests). Then the block is written in rounds of consecutive reads whose rows
+            // sum to at most Out_Rows (a read with more is a round of its own): each round's
+            // reads are split among the threads, which decode their rows together (Sa_Decode)
+            // and encode their records, and the main thread writes the shares in order. One
+            // round covers the block unless its hits are many (all hits in repeats, high -n):
+            // the output held at once is then bounded, not the whole block's.
             pool.Run([&](unsigned t) {
                 Part& p = parts[t];
-                p.decodeRequests.clear();
-                std::size_t values = 0;
                 for (unsigned j = Part_Begin(t); j < Part_Begin(t + 1); j++) {
                     candidates[j].clear();
+                    decodeCount[j] = 0;
                     if (!searched[j]) continue;
                     if (oneMismatch) {
                         const ForwardResults* res[2] = {nullptr, nullptr};
                         const Hit_Stage* stages[2] = {Stages_Of(maxMismatches), Stages_Of(maxMismatches)};
-                        for (unsigned s = 0; s < strands; s++) res[s] = &results[MM_LISTS * (s * count + slot[j])];
+                        for (unsigned s = 0; s < strands; s++) res[s] = &results[Slot_Lists * (s * count + slot[j])];
                         Sam_Candidates(res, stages, candidates[j]);
                     } else {
                         for (unsigned s = 0; s < strands; s++) {
@@ -5562,36 +5610,60 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
                     }
                     if (N_Rows_Drop)  // ranges wholly in N runs: none can be reported
                         candidates[j].erase(std::remove_if(candidates[j].begin(), candidates[j].end(), In_N_Rows), candidates[j].end());
-                    decodeBegin[j] = values;
+                    p.decodeRequests.clear();
                     p.origins.clear();
-                    decodeCount[j] = Sam_Requests(candidates[j], Use_Edit ? 0 : maxHits, values, p.decodeRequests, p.origins);
-                    values += decodeCount[j];
-                    p.decoded.resize(values);
-                }
-                p.decoded.resize(values);
-                Sa_Decode(p.decodeRequests, p.decoded);
-                p.hits = 0;
-                if (sam->Write) sam->Writer.Start(p.records);
-                for (unsigned j = Part_Begin(t); j < Part_Begin(t + 1); j++) {
-                    if (!searched[j]) {
-                        if (sam->Write) p.records.Unmapped(ids[j].substr(0, ids[j].find_first_of(" \t")), seqs[j], quals[j]);
-                        continue;
-                    }
-                    p.hits += Encode_Sam_Read(*sam, p.records, ids[j], seqs[j], quals[j],
-                                              std::string_view(reads.data() + static_cast<std::size_t>(slot[j]) * STRINGLENGTH, STRINGLENGTH),
-                                              candidates[j], maxHits, p.decoded.data() + decodeBegin[j], decodeCount[j]);
+                    decodeCount[j] = Sam_Requests(candidates[j], Use_Edit ? 0 : maxHits, 0, p.decodeRequests, p.origins);
                 }
             });
+            for (unsigned lo = 0; lo < n;) {
+                unsigned hi = lo;
+                for (std::size_t rows = 0; hi < n && (hi == lo || rows + decodeCount[hi] <= Out_Rows); hi++) rows += decodeCount[hi];
+                // Thread t's share of the round: reads [Share(t), Share(t + 1)).
+                auto Share = [&](unsigned t) { return lo + static_cast<unsigned>(uint64_t(hi - lo) * t / Threads); };
+                pool.Run([&](unsigned t) {
+                    Part& p = parts[t];
+                    p.decodeRequests.clear();
+                    std::size_t values = 0;
+                    for (unsigned j = Share(t); j < Share(t + 1); j++) {
+                        decodeBegin[j] = values;
+                        if (!searched[j]) continue;
+                        p.origins.clear();
+                        Sam_Requests(candidates[j], Use_Edit ? 0 : maxHits, values, p.decodeRequests, p.origins);
+                        values += decodeCount[j];
+                    }
+                    p.decoded.resize(values);
+                    Sa_Decode(p.decodeRequests, p.decoded);
+                    p.hits = 0;
+                    if (sam->Write) sam->Writer.Start(p.records);
+                    for (unsigned j = Share(t); j < Share(t + 1); j++) {
+                        if (!searched[j]) {
+                            if (sam->Write) p.records.Unmapped(ids[j].substr(0, ids[j].find_first_of(" \t")), seqs[j], quals[j]);
+                            continue;
+                        }
+                        p.hits += Encode_Sam_Read(*sam, p.records, ids[j], seqs[j], quals[j],
+                                                  std::string_view(reads.data() + static_cast<std::size_t>(slot[j]) * STRINGLENGTH, STRINGLENGTH),
+                                                  candidates[j], maxHits, p.decoded.data() + decodeBegin[j], decodeCount[j]);
+                        // Written: its slot's lists keep no more than a few hits (read slots are
+                        // reused block after block; kept whole, each held its largest read's).
+                        Release_Ranges(candidates[j]);
+                        if (oneMismatch)
+                            for (unsigned s = 0; s < strands; s++)
+                                for (unsigned k : {unsigned(RL_EXACT), unsigned(RL_HITS)})
+                                    Release_Ranges(results[Slot_Lists * (s * count + slot[j]) + k].hits, 32);
+                    }
+                });
+                for (const Part& p : parts) {
+                    reportedHits += p.hits;
+                    if (sam->Write && !sam->Writer.Write(p.records)) {
+                        std::fprintf(stderr, "Error writing the SAM/BAM output\n");
+                        return false;
+                    }
+                }
+                lo = hi;
+            }
 #ifdef BATMAN_BATCH_STATS
             Decode_Stats.Seconds += std::chrono::duration<double>(Clock::now() - outputStart).count();
 #endif
-            for (const Part& p : parts) {
-                reportedHits += p.hits;
-                if (sam->Write && !sam->Writer.Write(p.records)) {
-                    std::fprintf(stderr, "Error writing the SAM/BAM output\n");
-                    return false;
-                }
-            }
             outputSeconds += std::chrono::duration<double>(Clock::now() - outputStart).count();
             continue;
         }
@@ -5604,7 +5676,7 @@ bool Run_Batched(Read_File& in, std::ostream& out, unsigned B, unsigned Threads,
             for (unsigned j = Part_Begin(t); j < Part_Begin(t + 1) && oneMismatch; j++) {
                 unsigned long hits = 0;
                 if (searched[j]) {
-                    const ForwardResults* r = &results[MM_LISTS * static_cast<std::size_t>(slot[j])];
+                    const ForwardResults* r = &results[Slot_Lists * static_cast<std::size_t>(slot[j])];
                     const std::size_t at = lines.size();
                     hits = Format_Hits(ids[j], r, Stages_Of(maxMismatches), readHits[slot[j]], maxHits, lines);
                     if (quiet) lines.resize(at);
