@@ -7,6 +7,7 @@ work: ${EDIT_WORK}
 results: results/workstation
 programs:
   batmis1: ../../src/batmis1
+  batmis2: ../../src/batmis2
   bwt_build_index: ../../index/bwt_build_index
   bwa: ${EDIT_TOOLS}/bin/bwa/bwa
   bowtie2: ${EDIT_TOOLS}/bin/bowtie2/bowtie2
@@ -15,11 +16,19 @@ programs:
   columba_build: ${EDIT_TOOLS}/bin/columba/columba_build
 
 length: 150
-threads: 1               # mapping threads (timing is one core: runs are pinned with taskset when set)
-cpu: 2                   # taskset core for every mapping run; empty: not pinned
+mappers: [batmis1, batmis2]   # BatMis builds tested; the second's correctness runs are a spot check
+                              # against the first (mapper_check_genomes, default every genome but human)
+threads: [1, 4]          # timing thread counts (runs are pinned with taskset when cpu is set)
+correct_threads: 4       # threads of the correctness runs
+cpu: 2                   # first taskset core of every mapping run (t threads: cores cpu..cpu+t-1); empty: not pinned
 referee_threads: 0       # brute_edit OpenMP threads (0: all cores)
 repeats: 3               # timed repeats; time = best of them minus the best one-read run
-time_limit_s: 600          # a run over this is a timeout; that tool and mode is skipped at larger K
+time_limit_s: 600        # a timed run over this runs once more with a tenth of the reads; if that times
+                         # out too, that tool, mode and threads are skipped at larger K
+# Timing runs are sized (benchmark/paper/sizing.py): r1 of each K is the probe, sized from the
+# measured smaller K of its series (the first K: start_reads); under min_s it runs again larger,
+# over probe_limit_s it is cut and retried with a tenth. r2.. use the probe's final size.
+sizing: {target_s: 20, min_s: 10, probe_limit_s: 300, start_reads: 20000}
 keep_sam: false
 
 edit_k: [1, 2, 3, 4, 5, 6, 7]      # Levenshtein correctness

@@ -12,7 +12,7 @@
   bench.py [-c ...] status [filters]              done/timeout/error per tool, the newest finished
                                                   run, and the runs in progress with their age
   bench.py [-c ...] run [filters] [--dry-run]     run the matrix's missing runs, in order
-  bench.py [-c ...] reset [filters] [--status error,timeout,skipped] [--dry-run]
+  bench.py [-c ...] reset [filters] [--status error,timeout,skipped,ok|all] [--dry-run]
                                                   forget finished runs with that status (default
                                                   error), so that `run` does them again
   bench.py [-c ...] truth [--datasets d,..]       brute-force hits of the correctness sets
@@ -23,12 +23,17 @@
 Filters select runs by field: --set kind=timing,genome=ecoli,tool=batmis2,k=2 (values may be
 lists split by '|', e.g. tool=batmis1|batmis2). Every run writes <work>/runs/<run id>/run.json;
 a run whose run.json exists is skipped, so `run` can be stopped and started again.
+
+Timing, real-data and scaling runs of a calibrated genome are sized (sizing.py): each takes
+about calibration.target_s, from the measured runs at smaller K of its series; a warm-up under
+calibration.min_s runs again larger, and a timeout runs once more with a tenth of the reads.
 """
-import argparse, glob, gzip, json, os, re, shutil, signal, subprocess, sys, time
+import argparse, glob, gzip, json, os, re, shutil, signal, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import tools as T  # noqa: E402
+import sizing as S  # noqa: E402
 
 # ---------------------------------------------------------------- configuration
 
@@ -93,12 +98,15 @@ def subset_reads(fq, n):
     seed = zlib.crc32(f"{os.path.basename(fq)}:{n}".encode())
     keep = np.zeros(total, dtype=bool)
     keep[np.random.default_rng(seed).choice(total, size=n, replace=False)] = True
-    with open(fq, "rb") as f, open(out + ".tmp", "wb") as o:
+    # Several nodes share the work directory: each writes its own temporary file, and the
+    # rename is atomic (two nodes writing the same subset write the same bytes).
+    tmp = f"{out}.tmp{socket.gethostname()}.{os.getpid()}"
+    with open(fq, "rb") as f, open(tmp, "wb") as o:
         for i in range(total):
             rec = [f.readline() for _ in range(4)]
             if keep[i]:
                 o.writelines(rec)
-    os.rename(out + ".tmp", out)
+    os.rename(tmp, out)
     return out
 
 
@@ -404,8 +412,9 @@ def time_limit(cfg, r):
 
 
 def blocked(cfg, r):
-    """A reason not to run r: a smaller K of the same series timed out, its warm-up timed out
-    (a timed repeat would only time out again), or its warm-up ran longer than
+    """A reason not to run r: a smaller K of the same series timed out (any repeat; a sized
+    run times out only after its retry with a tenth of the reads also did), its warm-up timed
+    out (a timed repeat would only time out again), or its warm-up ran longer than
     single_repeat_above_s (then one timed repeat is enough)."""
     if r["rep"] >= 1:
         warm = os.path.join(wpath(cfg, "runs", r["id"].rsplit("/r", 1)[0] + "/r0"), "run.json")
@@ -416,14 +425,17 @@ def blocked(cfg, r):
             if r["rep"] >= 2 and w.get("wall_s", 0) > cfg.get("single_repeat_above_s", 1800):
                 return "long run: one timed repeat"
     if r["k"] > 0:
+        base = r["id"].rsplit("/r", 1)[0]
         for k in range(r["k"]):
-            prev = os.path.join(wpath(cfg, "runs", re.sub(r"/k\d+/", f"/k{k}/", r["id"])), "run.json")
-            if os.path.exists(prev) and json.load(open(prev)).get("status") == "timeout":
-                return f"k={k} timed out"
+            for rep in range(cfg["repeats"] + 1):
+                prev = read_run(cfg, re.sub(r"/k\d+/", f"/k{k}/", base) + f"/r{rep}")
+                if prev and prev.get("status") == "timeout":
+                    return f"k={k} timed out"
     return None
 
 
-def reads_for(cfg, r):
+def reads_for(cfg, r, n=None):
+    """(reads file, read length) of run r; n overrides a sized run's read count."""
     if r["kind"] == "load":
         p = wpath(cfg, "reads", f"one_{r['genome']}.fq")
         if not os.path.exists(p):
@@ -446,8 +458,8 @@ def reads_for(cfg, r):
         return subset_reads(ds["fq"], calibration(cfg).get("reads", 5000)), ds["length"]
     if r["kind"] in ("check", "real", "indel"):
         return correctness_fq(cfg, ds), ds["length"]
-    if calibrated(cfg, ds["genome"]) and r["kind"] in ("timing", "realdata", "scaling"):
-        n = planned_reads(cfg, r)
+    if sized(cfg, r):
+        n = n or planned_reads(cfg, r)
         return (subset_reads(ds["fq"], n), ds["length"]) if n else (None, ds["length"])
     fq = ds.get("fq_t1", ds["fq"]) if r["threads"] == 1 else ds["fq"]
     return fq, ds["length"]
@@ -486,25 +498,116 @@ def per_read_seconds(cfg, r):
     return t0 * (t1 / t0) ** ((r["k"] - k0) / (k1 - k0))
 
 
-def planned_reads(cfg, r):
-    """Reads for a calibrated run: as many as fit the target time on its threads (linear in
-    reads and threads), on the ladder, at least `reads`, at most the whole set. None before
-    calibration."""
-    t = per_read_seconds(cfg, r)
-    if t is None:
+SIZED = ("timing", "realdata", "scaling")
+
+
+def sized(cfg, r):
+    """A run whose read count is chosen by the sizing (sizing.py): timing, real-data and scaling
+    runs of a calibrated genome."""
+    return r["kind"] in SIZED and calibrated(cfg, r["genome"])
+
+
+_RUNS = {}  # run.json records read by the sizing; cleared after every run this process makes
+
+
+def read_run(cfg, rid):
+    if rid not in _RUNS:
+        try:
+            _RUNS[rid] = json.load(open(os.path.join(wpath(cfg, "runs", rid), "run.json")))
+        except (OSError, ValueError):
+            _RUNS[rid] = None
+    return _RUNS[rid]
+
+
+def measured_cost(cfg, rec):
+    """Seconds per read of a finished run at its thread count, start-up excluded: from an ok
+    run, or a lower bound from a timeout. None for anything else."""
+    if not rec or rec.get("status") not in ("ok", "timeout") or not rec.get("reads_n"):
         return None
-    cal = calibration(cfg)
+    st = rec.get("startup_s", startup_seconds(cfg, rec["genome"], rec["tool"]))
+    return S.run_cost(rec["wall_s"], st, rec["reads_n"])
+
+
+def series_points(cfg, r):
+    """{K: cost} of r's series (kind, set, tool, mode, threads) at K below r's: the median cost of
+    each K's finished runs (warm-up and timed repeats)."""
+    pts = {}
+    for k in sorted(set(cfg["k_exact"] + cfg.get("k_extra", []))):
+        if k >= r["k"]:
+            break
+        costs = []
+        for rep in range(cfg["repeats"] + 1):
+            rid = f"{r['kind']}/{r['dataset']}/{r['tool']}/k{k}/{r['mode']}/t{r['threads']}/r{rep}"
+            c = measured_cost(cfg, read_run(cfg, rid))
+            if c is not None:
+                costs.append(c)
+        if costs:
+            costs.sort()
+            pts[k] = costs[len(costs) // 2]
+    return pts
+
+
+def calibration_growth(cfg, r):
+    """The calibration's cost growth per K of r's tool, set and mode (None if not calibrated)."""
+    plan = load_plan(cfg)
+    e = plan and plan["fits"].get(f"{r['dataset']}|{r['tool']}|{r['mode']}")
+    if not e:
+        return None
+    pts = sorted((int(k), t) for k, t in e["per_read_s"].items())
+    if len(pts) < 2 or pts[-1][0] == pts[0][0]:
+        return None
+    return (pts[-1][1] / pts[0][1]) ** (1.0 / (pts[-1][0] - pts[0][0]))
+
+
+def predicted_cost(cfg, r):
+    """r's seconds per read at its thread count: from its series' measured runs at smaller K;
+    for scaling runs, from the main runs of the same set, tool, K and mode at the nearest thread
+    count (linear in threads); else from the calibration. None before calibration."""
     speed = r["threads"] if T.THREADED.get(r["tool"], True) else 1
-    want = cal.get("target_s", 600) * speed / t
+    if r["kind"] == "scaling":
+        main = "timing" if datasets(cfg)[r["dataset"]]["kind"] == "timing" else "realdata"
+        best = None
+        for t in cfg["threads"]:
+            for rep in range(cfg["repeats"] + 1):
+                c = measured_cost(cfg, read_run(cfg, f"{main}/{r['dataset']}/{r['tool']}/k{r['k']}/{r['mode']}/t{t}/r{rep}"))
+                if c is not None and (best is None or abs(t - r["threads"]) < abs(best[0] - r["threads"])):
+                    best = (t, c)
+        if best:
+            t_speed = best[0] if T.THREADED.get(r["tool"], True) else 1
+            return best[1] * t_speed / speed
+    else:
+        c = S.predict_cost(series_points(cfg, r), r["k"], calibration_growth(cfg, r))
+        if c is not None:
+            return c
+    t = per_read_seconds(cfg, r)
+    return None if t is None else t / speed
+
+
+def size_params(cfg):
+    cal = calibration(cfg)
+    return dict(ladder=cal.get("ladder", []), floor=cal.get("reads", 5000), target_s=cal.get("target_s", 600),
+                min_s=cal.get("min_s", 300))
+
+
+def planned_reads(cfg, r):
+    """Reads for a sized run. Timed repeats use the size their warm-up (the probe) ended with;
+    otherwise the ladder step that fits target_s at the predicted cost (predicted_cost), at
+    least calibration.reads, at most the whole set. None before calibration."""
+    if load_plan(cfg) is None:
+        return None
     fq = datasets(cfg)[r["dataset"]]["fq"]
     if not os.path.exists(fq):
         return None
-    total = count_reads(fq)
-    n = cal.get("reads", 5000)
-    for step in cal.get("ladder", []):
-        if step <= want:
-            n = max(n, step)
-    return total if want >= total else min(n, total)
+    if r["rep"] >= 1 and r["kind"] != "scaling":
+        warm = read_run(cfg, r["id"].rsplit("/r", 1)[0] + "/r0")
+        if warm and warm.get("status") == "ok" and warm.get("reads_n"):
+            return warm["reads_n"]
+    cost = predicted_cost(cfg, r)
+    if cost is None:
+        return None
+    p = size_params(cfg)
+    return S.reads_for_cost(cost, startup_seconds(cfg, r["genome"], r["tool"]), p["target_s"], p["ladder"],
+                            p["floor"], count_reads(fq))
 
 
 def startup_seconds(cfg, genome, tool):
@@ -543,11 +646,10 @@ def estimate_matrix(cfg, gens):
     for r in matrix(cfg):
         if r["genome"] not in gens or r["kind"] not in ("timing", "realdata", "scaling") or done(cfg, r):
             continue
-        t, reads = per_read_seconds(cfg, r), planned_reads(cfg, r)
-        if t is None or reads is None:
+        c, reads = predicted_cost(cfg, r), planned_reads(cfg, r)
+        if c is None or reads is None:
             continue
-        speed = r["threads"] if T.THREADED.get(r["tool"], True) else 1
-        est = min(time_limit(cfg, r), startup_seconds(cfg, r["genome"], r["tool"]) + t * reads / speed)
+        est = min(time_limit(cfg, r), startup_seconds(cfg, r["genome"], r["tool"]) + c * reads)
         total += est
         n += 1
         key = f"{r['kind']} {r['mode']} t{r['threads']}"
@@ -614,9 +716,29 @@ def output_dir(cfg, r):
     return os.path.join(local, r["id"].replace("/", "_"))
 
 
-def execute(cfg, r, dry_run=False):
+_CPU = None
+
+
+def cpu_model():
+    global _CPU
+    if _CPU is None:
+        _CPU = ""
+        try:
+            for line in open("/proc/cpuinfo"):
+                if line.startswith("model name"):
+                    _CPU = line.split(":", 1)[1].strip()
+                    break
+        except OSError:
+            pass
+    return _CPU
+
+
+def execute(cfg, r, dry_run=False, n=None, attempts=None, limit=None):
+    """Runs r (with n reads, for a sized run) and writes its run.json; returns the record.
+    attempts: earlier tries of the same run (a probe too short, a timeout), kept in the record;
+    limit: a time limit below the run's own (a probe's)."""
     d = run_dir(cfg, r)
-    reads, L = reads_for(cfg, r)
+    reads, L = reads_for(cfg, r, n)
     if reads is None:
         print(f"not calibrated yet (bench.py calibrate): {r['id']}", flush=True)
         return
@@ -638,7 +760,7 @@ def execute(cfg, r, dry_run=False):
     if od != d:  # a stale local directory from an interrupted run
         shutil.rmtree(od, ignore_errors=True)
         os.makedirs(od)
-    res = run_phases(phases, d, time_limit(cfg, r))
+    res = run_phases(phases, d, min(limit or time_limit(cfg, r), time_limit(cfg, r)))
     status = "ok" if all(p["status"] == "ok" for p in res) and len(res) == len(phases) else \
         ("timeout" if any(p["status"] == "timeout" for p in res) else "error")
     rec = dict(r, status=status, reads_file=reads, phases=res,
@@ -647,11 +769,12 @@ def execute(cfg, r, dry_run=False):
                max_rss_kb=max((p.get("max_rss_kb", 0) for p in res), default=0),
                output_bytes=os.path.getsize(out) if os.path.exists(out) else 0,
                reads_n=count_reads(reads), startup_s=startup_seconds(cfg, r["genome"], r["tool"]),
-               finished=time.strftime("%Y-%m-%dT%H:%M:%S"))
-    t = per_read_seconds(cfg, r) if calibrated(cfg, r["genome"]) and r["kind"] in ("timing", "realdata", "scaling") else None
-    if t is not None:  # the calibration's estimate, and how far the run is from it
-        speed = r["threads"] if T.THREADED.get(r["tool"], True) else 1
-        rec["estimated_s"] = rec["startup_s"] + t * rec["reads_n"] / speed
+               host=socket.gethostname(), cpu=cpu_model(), finished=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    if attempts:
+        rec["attempts"] = attempts
+    c = predicted_cost(cfg, r) if sized(cfg, r) else None
+    if c is not None:  # the sizing's estimate, and how far the run is from it
+        rec["estimated_s"] = rec["startup_s"] + c * rec["reads_n"]
         # Flag a real miss only: short runs are dominated by fixed costs the one-read load run
         # does not see (threads starting, a lookup table built for large read sets).
         if rec["wall_s"] > 3 * rec["estimated_s"] and rec["wall_s"] - rec["estimated_s"] > 10:
@@ -678,7 +801,10 @@ def execute(cfg, r, dry_run=False):
         shutil.rmtree(od, ignore_errors=True)
     json.dump(rec, open(os.path.join(d, "run.json.tmp"), "w"), indent=1)
     os.rename(os.path.join(d, "run.json.tmp"), os.path.join(d, "run.json"))
-    print(f"{status:7s} {rec['wall_s']:9.2f}s {rec['max_rss_kb'] / 1024:8.0f}MB  {r['id']}", flush=True)
+    _RUNS.clear()
+    print(f"{status:7s} {rec['wall_s']:9.2f}s {rec['max_rss_kb'] / 1024:8.0f}MB {rec['reads_n']:>10d} reads  {r['id']}",
+          flush=True)
+    return rec
 
 
 def cmd_list(cfg, a):
@@ -736,13 +862,17 @@ def cmd_status(cfg, a):
 
 
 def cmd_reset(cfg, a):
-    """Forget the selected runs that finished with one of --status (default: error), so that the
-    next `run` (or `calibrate`, for calibration runs) does them again: each one's run directory
-    is removed, with its local output. Runs that are ok, or not finished, are left alone, and so
-    are index builds (`index` rebuilds a failed one by itself). --dry-run lists them instead."""
+    """Forget the selected runs that finished with one of --status (default: error; ok and all
+    too, e.g. to redo a tool's runs after it is rebuilt), so that the next `run` (or `calibrate`,
+    for calibration and load runs) does them again: each one's run directory is removed, with
+    its local output. Runs not finished are left alone, and so are index builds (`index`
+    rebuilds a failed one by itself). --dry-run lists them instead."""
+    known = {"error", "timeout", "skipped", "ok"}
     want = set((a.status or "error").split(","))
-    if want - {"error", "timeout", "skipped"}:
-        sys.exit(f"reset: --status takes error, timeout, skipped (not {', '.join(sorted(want - {'error', 'timeout', 'skipped'}))})")
+    if "all" in want:
+        want = known
+    if want - known:
+        sys.exit(f"reset: --status takes error, timeout, skipped, ok or all (not {', '.join(sorted(want - known))})")
     n = 0
     for r in select(matrix(cfg), a):
         rp = os.path.join(run_dir(cfg, r), "run.json")
@@ -782,8 +912,47 @@ def cmd_run(cfg, a):
             print(f"skipped {why}: {r['id']}", flush=True)
             continue
         if a.dry_run:
-            print(r["id"])
-        execute(cfg, r, a.dry_run)
+            print(r["id"] + (f"  [{planned_reads(cfg, r)} reads]" if sized(cfg, r) else ""))
+        if sized(cfg, r):
+            run_sized(cfg, r, a.dry_run)
+        else:
+            execute(cfg, r, a.dry_run)
+
+
+def run_sized(cfg, r, dry_run=False):
+    """A sized run (sizing.py). A warm-up (or a scaling run, which has none) is the probe: when it
+    ran under calibration.min_s and the set has more reads, it runs again at the size that fits
+    target_s (at most twice), and the timed repeats use its final size. A probe has the shorter
+    limit calibration.probe_limit_s, so that a size far off costs less than a full time limit.
+    A run that times out runs once more with a tenth of the reads (under the full limit); the
+    timeout stands only if that also times out. Earlier tries are kept in run.json ("attempts").
+    """
+    probe = r["rep"] == 0 or r["kind"] == "scaling"
+    plimit = calibration(cfg).get("probe_limit_s") if probe else None
+    rec = execute(cfg, r, dry_run, limit=plimit)
+    if dry_run or rec is None:
+        return
+    p = size_params(cfg)
+    total = count_reads(datasets(cfg)[r["dataset"]]["fq"])
+    attempts, probes, retried = [], 0, False
+    while True:
+        n = None
+        if rec["status"] == "timeout" and not retried:
+            n = S.after_timeout(rec["reads_n"], p["ladder"], p["floor"])
+            retried = True
+        elif rec["status"] == "ok" and probe and probes < 2 and not retried:
+            n = S.resize_after_probe(rec["wall_s"], rec["startup_s"], rec["reads_n"], total, p["min_s"],
+                                     p["target_s"], p["ladder"], p["floor"])
+            n = n if n > rec["reads_n"] else None
+            probes += 1
+        if not n:
+            return
+        attempts.append({"status": rec["status"], "reads_n": rec["reads_n"], "wall_s": rec["wall_s"],
+                         "why": "timeout" if rec["status"] == "timeout" else "probe under min_s"})
+        print(f"  again with {n} reads ({attempts[-1]['why']})", flush=True)
+        rec = execute(cfg, r, False, n=n, attempts=attempts, limit=None if retried else plimit)
+        if rec is None:
+            return
 
 
 # ---------------------------------------------------------------- indexes
@@ -950,7 +1119,7 @@ def main():
         if name in ("run", "reset"):
             p.add_argument("--dry-run", action="store_true")
         if name == "reset":
-            p.add_argument("--status", help="statuses to reset, comma-separated: error (default), timeout, skipped")
+            p.add_argument("--status", help="statuses to reset, comma-separated: error (default), timeout, skipped, ok; or all")
         if name == "discrepancies":
             p.add_argument("--read", help="show one read of the one selected set")
     p = sub.add_parser("truth"); p.add_argument("--datasets")

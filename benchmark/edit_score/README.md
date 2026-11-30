@@ -1,6 +1,6 @@
-# Edit distance and score tests: batmis1 against Columba, BWA-MEM and Bowtie 2
+# Edit distance and score tests: batmis1 and batmis2 against Columba, BWA-MEM and Bowtie 2
 
-Two tests of batmis1 on branch `levenshtein`, on 150 bp simulated and real reads:
+Two tests of batmis1 and batmis2 (`mappers:` in the config), on 150 bp simulated and real reads:
 
 - **Levenshtein distance** (`--edit -n K`): against Columba (`-m edit`), with a brute-force referee on
   the small genomes.
@@ -20,6 +20,14 @@ python3 edit_score.py all                    # config_workstation.yaml
 python3 edit_score.py -c config_hpc.yaml list
 sbatch --export=ALL,EDIT_TOOLS=$EDIT_TOOLS edit_score.sbatch   # the HPC config on one node
 ```
+
+On several nodes sharing one `EDIT_WORK`: run the data steps once
+(`STEPS="fetch build reads index truth"`), then one job per node with disjoint selections, e.g.
+`STEPS=run SETS=sim_human_indel,real_hg002,sim_human_edits` on one and the small genomes on
+another; `edit_score.sbatch` passes `SETS`, `KIND`, `TOOL` and `THREADS` to `run` and `list`.
+On the HPC the binaries are `build_tools.sh`'s (`$EDIT_TOOLS/bin/batmis/`), the same as the
+paper benchmark's, and `index_from: ${BENCH_WORK}/index` links the paper benchmark's indexes of
+the same genomes instead of building them again.
 
 Steps: `fetch` (genomes), `build` (`brute_edit`, `rescore` into `$EDIT_WORK/bin`), `reads`, `index`,
 `truth` (referee), `run [--kind correct|timing]`, `compare`, `report`; `list` shows the run matrix and
@@ -116,15 +124,31 @@ Notes for reading the tables:
 
 ## Timing
 
-One thread, pinned to one core (`cpu:`). Each tool, K and mode is run `repeats` times on the timing
-set and as often on a one-read file; the map time is the best run minus the best one-read run (index
-loading excluded). `s per million reads` uses the reads actually in the set; peak memory is from
-`/usr/bin/time -v`.
+Every thread count of `threads:` (HPC: 1 and 16), pinned to cores `cpu`..`cpu`+t-1. Each tool,
+K, mode and thread count is run `repeats` times on a one-read file, then `repeats` times on the
+timing reads; the map time is the best run minus the best one-read run (index loading excluded),
+and `s per million reads` divides it by the reads that run used. Peak memory is from
+`/usr/bin/time -v`. Correctness runs use `correct_threads`.
+
+Timing runs are sized (`benchmark/paper/sizing.py`, `sizing:` in the config) to take about
+`target_s` (HPC: 10 min). The timing reads of a set are its first `reads` reads (HPC: 10M human,
+5M otherwise); a run uses their first n (nested subsets). r1 is the probe: its size comes from
+the measured smaller K of the same tool, mode and thread count (cost per read at the highest
+one, times the growth per K between the two highest), or `start_reads` for the first K. Under
+`min_s` with reads left it runs again at the size its own speed says fits `target_s`; over
+`probe_limit_s` it is cut. r2.. use r1's final size. A run that times out runs once more with a
+tenth of the reads (`attempts` in its `run.json`, `retried` in the report); only when that
+times out too are larger K of that tool, mode and threads skipped.
+
+batmis2's output is byte-identical to batmis1's by design, so its correctness runs are a spot
+check (every genome but human, `mapper_check_genomes`): the report compares its rescored
+records with batmis1's and flags any difference.
 
 ## Output
 
-`$EDIT_WORK/runs/<correct|timing>/<set>/<tool>/k<K>/<mode>/<rep>/run.json` (command, status, wall,
-peak memory, batmis1's search/output split) and, for correctness runs, `records_<scheme>.tsv`
+`$EDIT_WORK/runs/correct/<set>/<tool>/k<K>/<mode>/r0/run.json` and
+`$EDIT_WORK/runs/timing/<set>/<tool>/k<K>/<mode>/t<threads>/<rep>/run.json` (command, status, wall,
+peak memory, reads, node and CPU model, batmis's search/output split) and, for correctness runs, `records_<scheme>.tsv`
 (rescored records; SAM files are deleted unless `keep_sam`). `compare` writes
 `<results>/compare/<set>.json`, `report` writes `<results>/report.md`, which starts with every check
 that needs a look.

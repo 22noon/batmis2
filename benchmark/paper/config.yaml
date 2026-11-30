@@ -7,8 +7,9 @@ results: ${BENCH_RESULTS}            # merged TSVs and figures (kept; e.g. the r
 
 threads: [1, 16]                     # main tables
 scaling_threads: [1, 2, 4, 8, 16, 32]
-repeats: 3                           # timed repeats after one warm-up run
-time_limit_s: 21600                  # a run over this is recorded as TIMEOUT; larger K of the series are skipped
+repeats: 2                           # timed repeats after one warm-up run (the warm-up is the sizing's probe)
+time_limit_s: 10800                  # a run over this is a TIMEOUT; a sized run then tries once more with a tenth of
+                                     # the reads, and only if that times out too are larger K of the series skipped
 # Optional per-genome limits (seconds), e.g. for the small genomes, where an hour-long run is
 # a pathology rather than a timing:
 # time_limit_s_genome: {sarscov2: 3600, ecoli: 3600}
@@ -72,15 +73,19 @@ simulated:
 
 
 # Calibrated genomes (bench.py calibrate): each tool is timed on `reads` reads at the two K
-# below, one thread; every timing, real-data and scaling run on these genomes then gets as
-# many reads as fit target_s, assuming time linear in reads and threads (log-linear in K
-# between and beyond the two points), rounded down to the ladder, at least `reads`, at most
-# the whole set. Results are compared per read (s_per_million in timing.tsv).
+# below, one thread. Every timing, real-data and scaling run on these genomes is then sized
+# (sizing.py) to take about target_s: from the measured runs at smaller K of its series (one
+# set, tool, mode and thread count), growth per K from its two highest K; the first K of a
+# series from the calibration. Sizes are ladder steps, at least `reads`, at most the whole set.
+# A warm-up under min_s runs again larger (timed repeats use its size); a timeout (a warm-up's
+# after probe_limit_s) runs once more with a tenth of the reads. Results are compared per read (s_per_million in timing.tsv).
 calibration:
   genomes: [human]
   reads: 5000
   k: [0, 5]
   target_s: 600
+  min_s: 300
+  probe_limit_s: 3600                # a warm-up (the probe) over this is cut and tried again with a tenth
   ladder: [5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000, 2000000, 5000000, 10000000]
 
 brute_force_genomes: [sarscov2, ecoli, chr21]   # truth by scanning; human uses the verified union

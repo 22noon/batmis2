@@ -314,10 +314,22 @@ if timing:
               "separates them; peak memory; reads used, and seconds per million reads (time per read after "
               "start-up, times a million, plus start-up)."]
     if CALIBRATED:
-        lines += ["", f"Runs on {', '.join(sorted(CALIBRATED))} were sized by calibration: each tool was first timed on "
-                  "5,000 reads at K = 0 and K = 5 on one thread, and each run was then given as many reads as fit "
-                  "the target time (`calibration.json`), assuming time linear in reads and threads and log-linear "
-                  "in K. Their figures compare seconds per million reads."]
+        lines += ["", f"Runs on {', '.join(sorted(CALIBRATED))} were sized (`sizing.py`): each run was given as many "
+                  "reads as fit the target time, from the measured runs at smaller K of the same tool, mode and "
+                  "thread count (the first K from a 5,000-read calibration). A warm-up shorter than the minimum "
+                  "ran again with more reads, and a run that timed out ran once more with a tenth of the reads "
+                  "(status `ok, retried`; the timeout is a lower bound). Their figures compare seconds per "
+                  "million reads."]
+    # Every series of a figure should come from one CPU model.
+    cpus = {}
+    for r in timing:
+        for c in (r.get("cpus") or "").split(";"):
+            if c:
+                cpus.setdefault((r["kind"], r["dataset"]), set()).add(c)
+    mixed = {k: v for k, v in cpus.items() if len(v) > 1}
+    if mixed:
+        lines += ["", "**Mixed CPU models** (compare these runs with care): "
+                  + "; ".join(f"{k[0]} {k[1]}: {', '.join(sorted(v))}" for k, v in sorted(mixed.items()))]
     lines += ["",
               "| read set | tool | K | mode | threads | reads | wall (s) | s per 1M reads | align (s) | decode (s) | memory (MB) | status |",
               "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|"]
@@ -332,6 +344,7 @@ if timing:
                      + (f"{w:.2f} ({num(r['wall_s_min']):.2f}-{num(r['wall_s_max']):.2f})" if w is not None else "")
                      + " | " + (f"{spm:,.1f}" if spm is not None and r["kind"] != "load" else "")
                      + f" | {fmt2(r['align_wall_s_median'])} | {fmt2(r['decode_wall_s_median'])} | "
-                     + (f"{num(r['max_rss_kb_median']) / 1024:,.0f}" if r['max_rss_kb_median'] else "") + f" | {r['status']} |")
+                     + (f"{num(r['max_rss_kb_median']) / 1024:,.0f}" if r['max_rss_kb_median'] else "")
+                     + f" | {r['status']}{', retried' if num(r.get('retried')) else ''} |")
 open(os.path.join(OUT, "report.md"), "w").write("\n".join(lines) + "\n")
 print(f"report: {OUT}/report.md, {len(os.listdir(FIG))} figure files", file=sys.stderr)

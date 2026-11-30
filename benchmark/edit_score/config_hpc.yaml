@@ -3,9 +3,10 @@
 
 work: ${EDIT_WORK}
 results: results/hpc
-programs:
-  batmis1: ../../src/batmis1
-  bwt_build_index: ../../index/bwt_build_index
+programs:                            # the binaries build_tools.sh built (the paper benchmark's too)
+  batmis1: ${EDIT_TOOLS}/bin/batmis/batmis1
+  batmis2: ${EDIT_TOOLS}/bin/batmis/batmis2
+  bwt_build_index: ${EDIT_TOOLS}/bin/batmis/bwt_build_index
   bwa: ${EDIT_TOOLS}/bin/bwa/bwa
   bowtie2: ${EDIT_TOOLS}/bin/bowtie2/bowtie2
   bowtie2_build: ${EDIT_TOOLS}/bin/bowtie2/bowtie2-build
@@ -13,11 +14,18 @@ programs:
   columba_build: ${EDIT_TOOLS}/bin/columba/columba_build
 
 length: 150
-threads: 1
+# Indexes of the same genome built by the paper benchmark (<index_from>/<genome>/<kind>) are
+# linked instead of built again (GRCh38: the same no-alt FASTA).
+index_from: ${BENCH_WORK}/index
+
+mappers: [batmis1, batmis2]          # batmis2's correctness runs: a spot check, not on human
+threads: [1, 16]                     # timing thread counts, pinned to cores cpu..cpu+t-1
+correct_threads: 16
 cpu: 0
 referee_threads: 0
-repeats: 3
-time_limit_s: 21600
+repeats: 2                           # timed repeats (r1 is the sizing's probe); best minus best one-read run
+time_limit_s: 10800                  # a timed run over this runs again with a tenth of the reads
+sizing: {target_s: 600, min_s: 300, probe_limit_s: 3600, start_reads: 100000}
 keep_sam: false
 
 edit_k: [1, 2, 3, 4, 5, 6, 7]
@@ -36,11 +44,11 @@ read_sets:
   sim_ecoli_edits: {genome: ecoli, simulate: {mode: edits}, correct_reads: 100000, reads: 0, referee_reads: 100000, tests: [edit, score]}
   sim_chr21_edits: {genome: chr21, simulate: {mode: edits}, correct_reads: 20000, reads: 0, referee_reads: 10000, tests: [edit, score]}
   sim_human_edits: {genome: human, simulate: {mode: edits}, correct_reads: 20000, reads: 0, referee_reads: 0, tests: [edit, score]}
-  sim_ecoli_indel: {genome: ecoli, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 100000, reads: 1000000, referee_reads: 100000, tests: [edit, score]}
-  sim_human_indel: {genome: human, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 20000, reads: 1000000, referee_reads: 0, tests: [edit, score]}
+  sim_ecoli_indel: {genome: ecoli, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 100000, reads: 5000000, referee_reads: 100000, tests: [edit, score]}
+  sim_human_indel: {genome: human, simulate: {mode: realistic, indel_rate: 0.001}, correct_reads: 20000, reads: 10000000, referee_reads: 0, tests: [edit, score]}
   real_sarscov2_artic: {genome: sarscov2, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR420/004/ERR4207974/ERR4207974_1.fastq.gz",
-                        correct_reads: 100000, reads: 1000000, referee_reads: 100000, tests: [edit, score]}
+                        correct_reads: 100000, reads: 5000000, referee_reads: 100000, tests: [edit, score]}
   real_ecoli_mg1655: {genome: ecoli, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR297/098/SRR29746198/SRR29746198_1.fastq.gz",
-                      correct_reads: 100000, reads: 1000000, referee_reads: 100000, tests: [edit, score]}
+                      correct_reads: 100000, reads: 5000000, referee_reads: 100000, tests: [edit, score]}
   real_hg002: {genome: human, url: "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR153/056/SRR15395856/SRR15395856_1.fastq.gz",
-               correct_reads: 20000, reads: 1000000, referee_reads: 0, tests: [edit, score]}
+               correct_reads: 20000, reads: 10000000, referee_reads: 0, tests: [edit, score]}
