@@ -102,6 +102,66 @@ Output is 3–11% faster, the 13 cold slot lists per read no longer being touche
 - **Other:** Columba 71/72, `BATMIS2_VERIFY` with no failures, `make test`, and SAM, BAM and text
   output identical with forced output rounds.
 
+## What a full block still held, and two more cuts
+
+With 16 threads and a full block, peak memory was still well above the index's.
+- **The measurement:** chr21, 200k 40 bp reads, `-n 7 -m 0`. The base (one read) is 543 MB,
+  and peak was 3,165 MB.
+- **Output rounds:** forcing tiny output rounds (`BATMIS_OUT_ROWS=1000`) left 2,049 MB.
+- **Per block** (131k reads, counted in a scratch build):
+  - 9.4M hit ranges at 56 B each: 527 MB;
+  - 13.6M allocated candidates at 24 B each: 326 MB;
+  - 5.9M rows to decode.
+- **Lane lists:** freeing a lane's lists at each read cut another ~600 MB, but cost 19% in search
+  time (8% at a 4,096-entry threshold). That was rejected; the lists keep their capacity.
+
+Most hits are single rows (9.4M ranges for 5.9M rows), so storing a range as start and length
+instead of start and end saves nothing. What took the space was a block holding every hit's full
+search state, and every read's candidates, from the search until output.
+
+**1. Hits kept as `Out_Hit`, 32 bytes.**
+- **What it keeps:** a read's `RL_EXACT` and `RL_HITS` hits, converted in `Finish_Strand`. Each
+  holds what output reads: `Start`, `End` (or `Pos` for a single row), the mismatch positions and
+  bases, `Stage`, `Mismatches`, `Skip` and `Gap`.
+- **What it drops:** the search's own fields (`Level`, `Anchor`, `Forbidden_Base`, `Edit_Type`,
+  `Last_Op`).
+- **The interface:** `Batch_Search` takes the output lists as `Out`. Without it, as in the tests,
+  each read gets all 13 lists as before; `Slot_Lists` is gone.
+
+**2. Candidates per output round.**
+- **Counting first:** a first pass counts each read's candidates and rows into a scratch list.
+- **Then per round:** each round rebuilds its own reads' candidates and releases them after
+  writing.
+- **Round size:** a round now holds at most `BATMIS_OUT_ROWS` rows plus candidates.
+
+| chr21 40 bp `-n 7 -m 0`, 200k reads | master | now |
+|---|---:|---:|
+| batmis1, 16 threads | 3,165–3,177 MB | 2,165–2,178 MB |
+| batmis2, 16 threads | 3,506–3,518 MB | 2,386–2,411 MB |
+| batmis1, 1 thread | 683 MB | 675 MB |
+
+**Time:**
+- **One core** (200k reads, median of 5 alternating runs):
+
+  | | batmis1 search | batmis1 total | batmis2 search | batmis2 total |
+  |---|---:|---:|---:|---:|
+  | E. coli `-n 2 -m 0` | −1.9% | −1.0% | −3.3% | −3.1% |
+  | E. coli `-n 7 -m 1` | −3.2% | −1.9% | −3.5% | −2.4% |
+  | chr21 `-n 4 -m 1` | −0.2% | −0.3% | −3.1% | −3.0% |
+  | chr21 `-n 5 -m 0` | +0.2% | +0.2% | +0.1% | +0.3% |
+
+- **16 threads** (three alternating pairs of each mapper): the new build was as fast or faster in
+  every pair except one batmis1 pair, which was 0.7% slower. The machine was loaded (load average
+  21), so absolute times varied from 30 to 80 s.
+
+**Checks:**
+- **Hamming:** the 6 mismatch suites for both mappers, and HG002 `-n 1..7 -m 0/1` byte-identical
+  to master's builds.
+- **Forced output rounds:** with `BATMIS_OUT_ROWS=1`, SAM, BAM and text output at `-n 0, 3, 6`
+  for both mappers is identical to master's.
+- **`--edit`:** 32 runs identical to master, and batmis2's identical to batmis1's.
+- **Other:** Columba 71/72, `BATMIS2_VERIFY` with no failures, `make test`.
+
 **Still to confirm on the HPC:** GRCh38 (there is no human index locally). Rerun
 `sim_human_100_timing` all hits and `real_hg002_100` first hit at K = 4, 5, 7 with 16 threads, and
 compare peak memory with the table above.
