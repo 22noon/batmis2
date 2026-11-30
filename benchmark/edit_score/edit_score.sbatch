@@ -18,8 +18,14 @@
 #   sbatch --export=ALL,EDIT_TOOLS=/path/to/tools benchmark/edit_score/edit_score.sbatch
 #   sbatch --export=ALL,EDIT_TOOLS=...,STEPS=run,SETS=sim_human_indel,real_hg002 benchmark/edit_score/edit_score.sbatch
 set -euo pipefail
-HERE=${SLURM_SUBMIT_DIR:-$(pwd)}/benchmark/edit_score
-[ -f "$HERE/edit_score.py" ] || HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Slurm runs a copy of this script from its spool directory, so find edit_score.py from the
+# submit directory: the repository root or benchmark/edit_score itself.
+SUB=${SLURM_SUBMIT_DIR:-$(pwd)}
+HERE=
+for d in "$SUB" "$SUB/benchmark/edit_score" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; do
+    [ -f "$d/edit_score.py" ] && { HERE=$d; break; }
+done
+[ -n "$HERE" ] || { echo "edit_score.py not found: submit from the repository root or benchmark/edit_score" >&2; exit 1; }
 export EDIT_WORK=${EDIT_WORK:-/tmp/$USER/edit_score}
 : "${EDIT_TOOLS:?set EDIT_TOOLS to the build_tools.sh prefix}"
 mkdir -p "$EDIT_WORK"
