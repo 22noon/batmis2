@@ -27,6 +27,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <pthread.h>
 #include <thread>
 
 extern "C" {
@@ -5662,7 +5663,18 @@ void Usage(const char* prog) {
 
 }  // namespace
 
+// Worker threads need 3-4 MB of stack. A thread's default stack is the stack ulimit, but under
+// `ulimit -s unlimited` (common on HPC nodes) glibc gives threads only 2 MB and every run with
+// -t 2 or more crashed. Every thread gets 64 MB of (lazily committed) stack, whatever the limit.
+static void Set_Thread_Stack() {
+    pthread_attr_t Attr;
+    if (pthread_attr_init(&Attr) != 0) return;
+    if (pthread_attr_setstacksize(&Attr, size_t(64) << 20) == 0) pthread_setattr_default_np(&Attr);
+    pthread_attr_destroy(&Attr);
+}
+
 int main(int argc, char** argv) {
+    Set_Thread_Stack();
     std::string queryFile;
     std::string genomePrefix;
     std::string outputFile;
